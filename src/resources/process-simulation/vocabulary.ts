@@ -15,6 +15,9 @@
  * copied verbatim, with ExecutionTime added to 2.2 for the path analysis (spec 9.1);
  * section 5.3 (waiting depends on the concept alone); section 7
  * (nodes, sequence flows, variables and random generators play three different roles).
+ * The spatial concepts (the data Speed and Location, the scene data Scale and FloorPlan, and
+ * the roles Place and Route) come from "Spatial Process Simulation in MMAR", section 3
+ * (Plan3, step 1).
  */
 
 // ---------------------------------------------------------------------------------
@@ -117,6 +120,8 @@ export const DATA_CONCEPTS = [
   "Maximum", // Uniform
   "VariableName", // stored as a key in the mapping file, so the spelling must match the spec
   "ExecutionTime", // added for the path analysis (spec 9.1): how long executing a node takes
+  "Speed", // spatial simulation: how fast a token is carried along a sequence flow
+  "Location", // spatial simulation, case B: the reference to the Place where an element happens
 ] as const; // `as const` keeps each entry as its own literal type
 
 /** One of the data concepts above. */
@@ -136,6 +141,8 @@ export const DATA_CONCEPT_OWNERS = {
   Maximum: ["RandomGenerator"], // likewise
   VariableName: ["Variable"], // the name conditions use to refer to the variable
   ExecutionTime: ["Activity", "ForkActivity", "SynchronizedActivity"], // the executed activities take time; routing concepts, Start and End take none (spec 2.2)
+  Speed: ["SequenceFlow"], // a token is carried along a flow; the flow says how (walking, forklift, …)
+  Location: ["Activity", "ForkActivity", "SynchronizedActivity"], // the executed activities happen somewhere; routing concepts, Start and End do no work at a place
 } as const satisfies Readonly<Record<DataConcept, readonly ElementConcept[]>>; // owners per data concept, and each owner a real concept
 
 /** The meaning of each data concept, word for word from spec 2.2. */
@@ -150,7 +157,43 @@ export const DATA_CONCEPT_MEANINGS: Readonly<Record<DataConcept, string>> = {
   Maximum: "The largest value of a Uniform distribution.", // as added to spec 2.2
   VariableName: "The name by which the conditions refer to this variable.", // shown when choosing the name attribute
   ExecutionTime: "The time, in whole seconds, that executing this element takes.", // as added to spec 2.2
+  Speed: "Metres per second at which a token is carried along this flow; empty or 0: no transport on this flow, e.g. information sent by e-mail.", // spatial concept, section 3; empty and 0 decided with Naomi (Plan3 D2): the metamodel's default is 0
+  Location: "In a separate floor plan (case B): the Place where this element happens, a reference to an element of the floor-plan model. Not used in case A, where an element is where it is drawn.", // spatial concept, section 3
 };
+
+// ---------------------------------------------------------------------------------
+// Spatial concepts ("Spatial Process Simulation in MMAR", section 3)
+// ---------------------------------------------------------------------------------
+
+/**
+ * The data a model as a whole carries for the spatial simulation, read from attributes of the
+ * scene, not of an element. Mapped per scene type (SCENE_MAPPINGS in mappings.ts).
+ */
+export const SCENE_DATA_CONCEPTS = [
+  "Scale", // how many metres one unit of the drawing is
+  "FloorPlan", // which model holds the places and routes: this one, or another
+] as const; // `as const` keeps each entry as its own literal type
+
+/** One of the scene data concepts above. */
+export type SceneDataConcept = (typeof SCENE_DATA_CONCEPTS)[number]; // derived from the list so the two can never drift apart
+
+/** The meaning of each scene data concept. */
+export const SCENE_DATA_CONCEPT_MEANINGS: Readonly<Record<SceneDataConcept, string>> = {
+  Scale: "Metres per scene unit of the floor-plan model; 1 when not given, as in AR, where one unit is one metre.", // the floor plan's, since its positions are the ones measured (Plan3 D3)
+  FloorPlan: "The model whose Places and Routes are used; empty: the model itself.", // case A when empty, case B when it refers to another model (Plan3 S1)
+};
+
+/**
+ * The spatial roles a class can play next to its process concept (Plan3 D1). They are not
+ * data concepts, since they read no attribute: the element itself is the Place (its drawn
+ * position) or the Route (its drawn line). Nor are they element concepts, because one class
+ * plays both: in case A a BPMN task is an Activity and a Place, a sequence flow a SequenceFlow
+ * and a Route. Location, which does read an attribute (a reference), is a data concept above.
+ */
+export const SPATIAL_ROLE_MEANINGS = {
+  Place: "An element with a real position, where a step happens.", // read only from the floor-plan model
+  Route: "A drawn line between Places, walkable both ways; its length, including bendpoints, is the distance.", // read only from the floor-plan model
+} as const;
 
 /**
  * The kinds of distribution a random generator can draw from (spec 2.2, check 14). The

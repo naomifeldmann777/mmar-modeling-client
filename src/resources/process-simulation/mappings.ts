@@ -32,10 +32,20 @@
  * it lets every arriving token pass on its own (spec 5.3: a Decision does not wait), and its
  * single outgoing flow carries no condition, so it is always taken.
  *
+ * Spatial roles (Plan3, "Spatial Process Simulation in MMAR" section 3): next to its process
+ * concept a class may play `place` (its elements are Places, at their drawn position) and
+ * `route` (its lines are Routes, their drawn length is the distance). They read no attribute,
+ * so they are not data; Location, the reference to a Place, is a data concept like Speed.
+ * Places and Routes count only in the
+ * floor-plan model: the process model itself when its "Floor plan" is empty (case A), another
+ * model when it refers to one (case B). So the same BPMN mapping serves a process model and a
+ * second BPMN model used as floor plan. The model-wide data (Scale, Floor plan) is mapped per
+ * scene type in SCENE_MAPPINGS, since it belongs to no class.
+ *
  * Source: spec 2.1 and 2.2 (the concepts), spec 3 (the BPMN rows of the mapping table),
  * spec 5.3 (waiting depends on the concept alone), Plan2 A1 and A2.
  */
-import type { DataConcept, ElementConcept, NodeConcept } from "./vocabulary"; // a mapping speaks only in concepts
+import type { DataConcept, ElementConcept, NodeConcept, SceneDataConcept } from "./vocabulary"; // a mapping speaks only in concepts
 
 // ---------------------------------------------------------------------------------
 // Types
@@ -51,7 +61,12 @@ export interface SplitOrJoin {
 export interface ClassMapping {
   concept: ElementConcept | SplitOrJoin; // one concept, or two to choose from by the flows
   data?: Partial<Record<DataConcept, string>>; // data concept -> NAME of the class's attribute that holds it (spec 2.2)
+  place?: true; // spatial role: its elements are Places, at their drawn position
+  route?: true; // spatial role: its lines are Routes, their drawn length is the distance
 }
+
+/** The model-wide data of one modelling language: scene data concept -> NAME of the scene type's attribute that holds it. */
+export type SceneMapping = Readonly<Partial<Record<SceneDataConcept, string>>>;
 
 /** The mapping of one modelling language: metaclass name -> its mapping. A class missing here is ignored by the simulation (spec 3). */
 export type LanguageMapping = Readonly<Record<string, ClassMapping>>;
@@ -71,7 +86,11 @@ export const MAPPINGS: Readonly<Record<string, LanguageMapping>> = {
     "End Event 2.0": { concept: "End" }, // CHECK: CLASS NAME
     "Task 2.0": {
       concept: "Activity", // CHECK: CLASS NAME (the key above)
-      data: { ExecutionTime: "Execution Time (s) 2.0" }, // CHECK: ATTRIBUTE NAME of the time in whole seconds
+      data: {
+        ExecutionTime: "Execution Time (s) 2.0", // CHECK: ATTRIBUTE NAME of the time in whole seconds
+        Location: "Location 2.0", // CHECK: ATTRIBUTE NAME of the reference to a task of the floor-plan model (case B)
+      },
+      place: true, // a task drawn at its real position is a Place: in case A its own, in a second BPMN model used as floor plan one the process refers to
     },
     "Exclusive Gateway 2.0": { concept: "Decision" }, // CHECK: CLASS NAME. A Decision both to split and to merge, see the header
     "Parallel Gateway 2.0": { concept: { split: "AND-Split", join: "AND-Join" } }, // CHECK: CLASS NAME. Role by its incoming flows, see the header
@@ -82,7 +101,11 @@ export const MAPPINGS: Readonly<Record<string, LanguageMapping>> = {
     },
     "Sequence Flow 2.0": {
       concept: "SequenceFlow", // CHECK: RELATION CLASS NAME (the key above)
-      data: { TransitionCondition: "Transition Condition Table 2.0" }, // CHECK: ATTRIBUTE NAME of the condition table
+      data: {
+        TransitionCondition: "Transition Condition Table 2.0", // CHECK: ATTRIBUTE NAME of the condition table
+        Speed: "Speed (m/s) 2.0", // CHECK: ATTRIBUTE NAME; empty or 0 (the metamodel's default) means no transport on this flow
+      },
+      route: true, // a flow drawn between placed tasks is a Route: in case A the token walks along it, in a floor-plan model it is a way between places
     },
     "Random Generator 2.0": {
       concept: "RandomGenerator", // CHECK: RELATION CLASS NAME (the key above; the plan calls this relation "Triggers")
@@ -98,6 +121,14 @@ export const MAPPINGS: Readonly<Record<string, LanguageMapping>> = {
   },
 };
 
+/** The model-wide data of each language, by scene type name. A language missing here has no Scale (1) and no Floor plan (case A). */
+export const SCENE_MAPPINGS: Readonly<Record<string, SceneMapping>> = {
+  "BPMN 2.0": {
+    Scale: "Scale (m per unit) 2.0", // CHECK: ATTRIBUTE NAME of the scene type; metres per unit, default 1
+    FloorPlan: "Floor plan 2.0", // CHECK: ATTRIBUTE NAME of the scene type; a reference to the floor-plan model, empty for the model itself
+  },
+};
+
 // ---------------------------------------------------------------------------------
 // Using a mapping
 // ---------------------------------------------------------------------------------
@@ -108,6 +139,11 @@ export const MAPPINGS: Readonly<Record<string, LanguageMapping>> = {
  */
 export function mappingFor(sceneTypeName: string): LanguageMapping | null {
   return Object.hasOwn(MAPPINGS, sceneTypeName) ? MAPPINGS[sceneTypeName] : null; // hasOwn, so a name such as "toString" finds nothing
+}
+
+/** The model-wide data mapping of a scene type, by its name; empty when the language has none. */
+export function sceneMappingFor(sceneTypeName: string): SceneMapping {
+  return Object.hasOwn(SCENE_MAPPINGS, sceneTypeName) ? SCENE_MAPPINGS[sceneTypeName] : {}; // hasOwn, as in mappingFor; empty: Scale 1, no floor plan
 }
 
 /**
