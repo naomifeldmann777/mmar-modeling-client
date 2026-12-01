@@ -407,6 +407,11 @@ describe("transformModel: space", () => {
     expect(space.speedOf).toEqual({ f1: 0, f2: 1, f3: 0 }); // but they say how fast
   });
 
+  it("skips a point of a line that names no element, as only damaged data can have", () => {
+    const process = model("process", [at("start", "Start", [0, 0, 0]), at("a", "Task", [3, 4, 0])], [way("f1", ["start", "gone", "a"], "1")], ""); // the bendpoint "gone" does not exist
+    expect(transformModel(spatialType, process, SPATIAL, { sceneMapping: MODEL_DATA, floorPlan: null }).space?.routes.f1.length).toBe(5); // straight from start to a
+  });
+
   it("reads no space, and so reports no floor plan, when the caller asks for none (the stepper)", () => {
     const process = model("process", [at("start", "Start", [0, 0, 0]), at("end", "End", [1, 0, 0])], [way("f1", ["start", "end"], "abc")], "", "plan-1"); // a floor plan that is not loaded, and a Speed that is no number
     const graph = transformModel(spatialType, process, SPATIAL); // no space asked for

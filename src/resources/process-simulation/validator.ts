@@ -65,6 +65,17 @@
  * - Check 27: every given execution time is a whole number of seconds and not negative
  *   (spec 9.1). The transformer reads such a time as null.
  *
+ * Added for the spatial simulation (Plan3, step 4), only when the graph has a space, which
+ * only the path analysis asks for; so a mistake in the space never stops the stepper:
+ * - Check 28: the Scale of the floor plan is a positive number.
+ * - Check 29: every Speed is a number of 0 or more (empty and 0: no transport).
+ * - Check 30: no task has a Location when the model is its own floor plan (case A): there it
+ *   is where it is drawn, so a Location there most likely means "Floor plan" was not set.
+ * - Check 31: in case B every Location refers to a place of the floor plan.
+ * - Check 32: in case B the places the process uses are connected by routes, so a way between
+ *   any two of them exists (no silent straight line through a wall).
+ * A floor plan that could not be loaded is an issue of the transformer (check 2).
+ *
  * Added to check 9 in Phase 6 (and to the specification text): Start, Activity, AND-Join,
  * OR-Join and SynchronizedActivity have exactly one outgoing flow, so that only the split
  * concepts split the flow.
@@ -130,6 +141,7 @@ export function validateGraph(graph: SimulationGraph): ValidationProblem[] {
   checkPairs(context); // check 24, beyond spec 10
   checkLoops(context, reachable); // check 26, beyond spec 10; only loops a run can reach
   checkTimes(context); // check 27, for the path analysis (spec 9.1)
+  checkSpace(context); // checks 28 to 32, spatial simulation; only when the graph has a space
 
   return problems.sort((a, b) => a.check - b.check); // in the order of spec 10; sort keeps the order within a check
 }
@@ -1056,5 +1068,57 @@ function combinations(names: string[], domains: Map<string, string[]>): Variable
 function checkTimes({ nodes, report }: Context) {
   for (const node of nodes) {
     if (node.executionTime === null) report(27, node.id, `${node.concept} "${node.label}" has an execution time that is not a whole number of seconds of 0 or more.`); // e.g. "2.5", "-3" or "abc"
+  }
+}
+
+// ---------------------------------------------------------------------------------
+// Space (checks 28 to 32)
+// ---------------------------------------------------------------------------------
+
+/** Checks 28 to 32 (see the top of the file); nothing when the graph has no space. */
+function checkSpace({ graph, nodes, report, describeFlow }: Context) {
+  const space = graph.space; // undefined for the stepper and for languages without space
+  if (!space) return;
+  const placeName = (id: string) => space.places[id]?.label ?? graph.nodes[id]?.label ?? "?"; // a place by its name
+
+  // Check 28: the Scale is a positive number.
+  if (space.scale === null || space.scale <= 0) report(28, null, "The Scale of the floor plan is not a positive number of metres per unit (empty means 1).");
+
+  // Check 29: every Speed is a number of 0 or more.
+  for (const [flowId, speed] of Object.entries(space.speedOf)) {
+    if (speed === null || speed < 0) report(29, flowId, `The ${describeFlow(graph.flows[flowId])} has a Speed that is not a number of 0 or more metres per second (empty or 0: no transport).`);
+  }
+
+  // Check 30: case A has no Location.
+  if (space.floorPlan === null) {
+    for (const nodeId of Object.keys(space.locationOf)) {
+      report(30, nodeId, `${graph.nodes[nodeId].concept} "${graph.nodes[nodeId].label}" has a Location, but the model has no floor plan, so it is where it is drawn. Set "Floor plan" to the model the Location belongs to, or clear the Location.`);
+    }
+    return; // checks 31 and 32 concern a separate floor plan
+  }
+
+  // Check 31: every Location refers to a place of the floor plan.
+  for (const [nodeId, target] of Object.entries(space.locationOf)) {
+    if (!space.places[target]) report(31, nodeId, `${graph.nodes[nodeId].concept} "${graph.nodes[nodeId].label}" has a Location that refers to no place of the floor plan.`);
+  }
+
+  // Check 32: the places the process uses are connected by routes. The routes are joined into
+  // groups of elements reachable from each other (walkable both ways); every used place must be
+  // in the group of the first one. Example: Lager ─ Rampe ─ Drucker and a lone Büro: the Büro
+  // is in a group of its own, so the way from the Lager to it is missing.
+  const group = new Map<string, string>(); // element uuid -> a representative of its group
+  const find = (id: string): string => {
+    const parent = group.get(id) ?? id; // an element not seen yet is its own group
+    if (parent === id) return id;
+    const root = find(parent); // follow up to the representative
+    group.set(id, root); // shortcut for the next time
+    return root;
+  };
+  for (const route of Object.values(space.routes)) {
+    if (route.from && route.to) group.set(find(route.from), find(route.to)); // a route joins the groups of its two ends
+  }
+  const used = [...new Set(nodes.map((node) => space.placeOf[node.id]).filter((place): place is string => !!place))]; // the places the process uses, each once
+  for (const place of used.slice(1)) {
+    if (find(place) !== find(used[0])) report(32, null, `The places "${placeName(used[0])}" and "${placeName(place)}" are not connected by routes of the floor plan. Draw a route between them, or between places that lead from one to the other.`);
   }
 }

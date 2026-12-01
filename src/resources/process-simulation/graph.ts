@@ -80,7 +80,7 @@ export interface GraphRoute {
   label: string; // its name, for messages
   from: string | null; // uuid of one end; null when that end is no element
   to: string | null; // uuid of the other end
-  length: number | null; // drawn length in scene units, through its bendpoints; null when its points cannot be read
+  length: number; // drawn length in scene units, through its bendpoints
 }
 
 /** An element mapped to a node concept: Activity, Start, Decision, AND-Join, … */

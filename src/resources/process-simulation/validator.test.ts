@@ -791,3 +791,62 @@ describe("validateGraph: continuous distributions (Phase 13)", () => {
     expect(validateGraph(g).map((p) => p.message)).toEqual(['At Decision "dec", none of the outgoing conditions holds when amount = 99, lager = nein, so the run would get stuck.']);
   });
 });
+
+// ---------------------------------------------------------------------------------
+// Space (checks 28 to 32, Plan3 step 4)
+// ---------------------------------------------------------------------------------
+
+describe("validateGraph: space", () => {
+  /** Start → a → b → End; `space` is added to it. a and b are tasks. */
+  const withSpace = (space: Partial<NonNullable<SimulationGraph["space"]>>) => {
+    const g = graph({
+      nodes: [node("start", "Start"), node("a", "Activity"), node("b", "Activity"), node("end", "End")],
+      flows: [flow("f1", "start", "a"), flow("f2", "a", "b"), flow("f3", "b", "end")],
+    });
+    g.space = { floorPlan: null, scale: 1, places: {}, routes: {}, placeOf: {}, locationOf: {}, speedOf: { f1: 0, f2: 1, f3: 0 }, ...space };
+    return g;
+  };
+  const place = (id: string) => ({ id, label: id, position: { x: 0, y: 0, z: 0 } }); // where it is does not matter for the checks
+  const route = (id: string, from: string, to: string, length = 10) => ({ id, label: id, from, to, length });
+
+  /** Case A: the tasks are their own places, the flows the routes. */
+  const caseA = (space: Partial<NonNullable<SimulationGraph["space"]>> = {}) =>
+    withSpace({ places: { a: place("a"), b: place("b") }, placeOf: { a: "a", b: "b" }, routes: { f1: route("f1", "start", "a"), f2: route("f2", "a", "b"), f3: route("f3", "b", "end") }, ...space });
+  /** Case B: a in the warehouse, b at the printer, both in the floor plan "hall". */
+  const caseB = (space: Partial<NonNullable<SimulationGraph["space"]>> = {}) =>
+    withSpace({ floorPlan: "hall", places: { warehouse: place("warehouse"), printer: place("printer"), office: place("office") }, routes: { r1: route("r1", "warehouse", "junction"), r2: route("r2", "junction", "printer") }, locationOf: { a: "warehouse", b: "printer" }, placeOf: { a: "warehouse", b: "printer" }, ...space });
+
+  it("lets a sound model of either case pass, and a graph without space is not checked for it", () => {
+    expect(validateGraph(caseA())).toEqual([]);
+    expect(validateGraph(caseB())).toEqual([]); // warehouse and printer are connected through the junction, which is no place
+    expect(validateGraph(withSpace({ scale: null, speedOf: { f1: null } }))).not.toEqual([]); // the same mistakes …
+    const withoutSpace = withSpace({ scale: null, speedOf: { f1: null } });
+    delete withoutSpace.space; // as the stepper builds it
+    expect(validateGraph(withoutSpace)).toEqual([]); // … do not matter without space
+  });
+
+  it("28: the Scale is a positive number", () => {
+    expect(checks(validateGraph(caseA({ scale: null })))).toEqual([28]);
+    expect(checks(validateGraph(caseA({ scale: 0 })))).toEqual([28]);
+  });
+
+  it("29: every Speed is a number of 0 or more", () => {
+    const problems = validateGraph(caseA({ speedOf: { f1: 0, f2: null, f3: -1 } }));
+    expect(problems.map((p) => [p.check, p.elementId])).toEqual([[29, "f2"], [29, "f3"]]); // 0 is fine: no transport
+  });
+
+  it("30: no Location when the model is its own floor plan", () => {
+    const problems = validateGraph(caseA({ locationOf: { b: "a" } }));
+    expect(problems.map((p) => [p.check, p.elementId])).toEqual([[30, "b"]]);
+  });
+
+  it("31: every Location refers to a place of the floor plan", () => {
+    const problems = validateGraph(caseB({ locationOf: { a: "warehouse", b: "junction" }, placeOf: { a: "warehouse" } })); // the junction is no place
+    expect(problems.map((p) => [p.check, p.elementId])).toEqual([[31, "b"]]);
+  });
+
+  it("32: the places the process uses are connected by routes", () => {
+    const problems = validateGraph(caseB({ locationOf: { a: "warehouse", b: "office" }, placeOf: { a: "warehouse", b: "office" } })); // no route leads to the office
+    expect(problems.map((p) => p.message)).toEqual(['The places "warehouse" and "office" are not connected by routes of the floor plan. Draw a route between them, or between places that lead from one to the other.']);
+  });
+});

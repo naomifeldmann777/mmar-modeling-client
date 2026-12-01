@@ -593,6 +593,47 @@ Test setup (`vitest.config.ts`, `src/test-setup.ts`):
   shortcuts. Decided with the user: the client stays blocked, but shows the progress.
 - Measured: no steady extra time from the portions (noise of ±30 % between measurements).
 
+### Phase 17: spatial simulation (Plan3; "Spatial Process Simulation in MMAR")
+
+Decided with Naomi (28 Nov – 1 Dec 2026):
+- A model attribute "Floor plan" decides the case: empty (case A) the process model is its own
+  floor plan, tasks are their own places, flows are the routes, there is no Location and no
+  conflict; a reference to a model (case B) holds the places and routes, tasks refer to a place
+  by Location, distances are the shortest way over the drawn routes, conflicts are possible.
+  Places and routes are read only from the floor-plan model, process concepts only from the
+  process model. Her floor plan for case B is a second BPMN model. Cases A and B are built
+  together (Plan3 section 8).
+- Speed is on the process flows in both cases (the floor plan says how far, the flow how fast);
+  empty or 0 = no transport (no time, no distance), the metamodel's default is 0. Scale is that
+  of the floor-plan model; empty = 1. Lengths go centre to centre through the bendpoints, in 3D.
+- Only the path analysis measures space; the stepper builds its graph without space, so a
+  mistake in the space never stops it.
+
+Steps done:
+1. `vocabulary.ts`: data concepts Speed (SequenceFlow) and Location (executed activities, a
+   reference: it reads an attribute, so it is data); scene data concepts Scale and FloorPlan;
+   the roles Place and Route (no attribute is read: the element itself is the place or the way).
+   `mappings.ts`: `ClassMapping.place` / `route`; `SCENE_MAPPINGS` + `sceneMappingFor`. BPMN 2.0:
+   "Task 2.0" place, Location "Location 2.0"; "Sequence Flow 2.0" route, Speed "Speed (m/s) 2.0";
+   scene type: "Scale (m per unit) 2.0", "Floor plan 2.0".
+2. `graph.ts`: optional `space` (`GraphSpace`: floorPlan, scale, places, routes, placeOf,
+   locationOf, speedOf), kept apart so the process part of a graph is unchanged and the firing
+   rule never sees it. `transformer.ts`: pass 3 reads it when asked for (`SpaceInput`) and the
+   language maps anything spatial; case A: places from the model's own tasks, routes from its
+   flows; case B: only the places and routes of the floor-plan model, each task's place from its
+   Location (`locationOf` as given, `placeOf` only when valid). `floorPlanReference`.
+3. `floor-plan-loader.ts` (used by path-analysis-session only): the floor plan from an open tab,
+   else from the server by uuid; null when it cannot be loaded or its language has no mapping,
+   which the transformer reports.
+4. `validator.ts`, only with a space: 28 Scale positive; 29 Speed ≥ 0; 30 no Location in
+   case A (most likely "Floor plan" was forgotten); 31 a Location refers to a place of the floor
+   plan; 32 the places used are connected by routes. Plan3's "floor plan readable" check is
+   check 2 (an issue of the transformer). No check that every route has a length (decided with
+   Naomi: it does not occur when modelling, even a copied model rewrites its line points); a
+   point that names no element is skipped, a line with fewer than two points has length 0.
+- Elements drawn before an attribute was added to the metamodel have no instance of it: the
+  attribute window does not show it; the transformer reads it as empty.
+
 ## Findings of Phase 0 for later phases
 
 These were the open findings of Phase 0; they are answered in the section above, except

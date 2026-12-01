@@ -418,15 +418,16 @@ function positionOf(element: ClassInstance): { x: number; y: number; z: number }
  * The drawn length of a line in scene units: centre to centre through its points in order
  * (source, bendpoints, target), each piece a straight segment in 3D (Plan3 D4). The positions
  * are the current ones of the elements the points name, since the points' own coordinates can
- * be stale. null when a point names no element of the model.
+ * be stale. A point that names no element (only in damaged data) is skipped; a line with fewer
+ * than two readable points has length 0. Not checked by the validator: decided with Naomi, as
+ * it does not occur when modelling.
  * Example: (0,0,0) → bendpoint (3,0,0) → (3,4,0): 3 + 4 = 7.
  */
-function lineLength(relation: RelationclassInstance, elements: Map<string, ClassInstance>): number | null {
-  const points = ((relation.line_points ?? []) as { UUID?: string }[]).map((point) => elements.get(point.UUID ?? "")); // the elements in the order the line passes them
-  if (points.length < 2 || points.some((element) => !element)) return null; // a line without its ends, or a point that is gone
-  let length = 0; // summed segment by segment
+function lineLength(relation: RelationclassInstance, elements: Map<string, ClassInstance>): number {
+  const points = ((relation.line_points ?? []) as { UUID?: string }[]).map((point) => elements.get(point.UUID ?? "")).filter((element): element is ClassInstance => !!element); // the elements in the order the line passes them
+  let length = 0; // summed segment by segment; 0 for fewer than two points
   for (let i = 1; i < points.length; i++) {
-    const [a, b] = [positionOf(points[i - 1]!), positionOf(points[i]!)]; // `!`: checked above
+    const [a, b] = [positionOf(points[i - 1]), positionOf(points[i])]; // two neighbouring points
     length += Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z); // one straight piece
   }
   return length;
