@@ -631,6 +631,9 @@ Steps done:
    check 2 (an issue of the transformer). No check that every route has a length (decided with
    Naomi: it does not occur when modelling, even a copied model rewrites its line points); a
    point that names no element is skipped, a line with fewer than two points has length 0.
+5. `distances.ts`: `shortestDistances(routes, places)`, the shortest way in scene units from each
+   place to every element the routes reach (Dijkstra, routes walked both ways, elements between
+   places count as stops). For case B; scale and speed are applied by the caller.
 - Elements drawn before an attribute was added to the metamodel have no instance of it: the
   attribute window does not show it; the transformer reads it as empty.
 
