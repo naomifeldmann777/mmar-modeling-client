@@ -49,14 +49,26 @@
  * An ExecutionTime is read as a whole number of seconds; an empty one is 0, anything else
  * that is not a whole number of 0 or more is kept as null for the validator (check 27).
  *
+ * Space (Plan3, step 2), only when the language maps anything spatial (a Place or Route class,
+ * a Location or Speed, a Scale or Floor plan), so also a language without places of its own
+ * that refers to the places of a floor plan in another language: the result's `space`
+ * (graph.ts). The process model's "Floor plan" (a model attribute, SCENE_MAPPINGS) says where
+ * the places are. Empty (case A): this model; its Place elements are places at their drawn
+ * position, its Route flows are the routes, with their drawn length. A reference (case B): that model, which
+ * the caller loads and passes as `floorPlan`; only its Place elements and Route lines are read,
+ * never its process, and a node's place is the one its Location refers to. A length is taken
+ * centre to centre through the line's points (source, bendpoints, target), in 3D (Plan3 D4).
+ * Speed: empty or 0 is 0 (no transport, D2), a number as read, other text null. Scale: empty
+ * is 1, a number as read, other text null. The validator judges all of these.
+ *
  * Source: spec 3 (unmapped elements are ignored), spec 6.2 (a draw belongs to the node at
  * which it occurs, whatever the metamodel looks like), spec 7 (nodes, flows, variables and
  * random generators), plan 4, Plan2 A3 (mapping per class).
  */
-import { table_rows, type Attribute, type AttributeInstance, type ClassInstance, type SceneInstance, type SceneType } from "@gds";
+import { table_rows, type Attribute, type AttributeInstance, type ClassInstance, type RelationclassInstance, type SceneInstance, type SceneType } from "@gds";
 import { NAME_ATTRIBUTE_UUID } from "@/constants";
-import type { ConditionRow, Distribution, DistributionEntry, SimulationGraph } from "./graph";
-import { resolveConcept, type LanguageMapping } from "./mappings"; // the mapping of the model's language, and the split-or-join rule
+import type { ConditionRow, Distribution, DistributionEntry, GraphPlace, GraphRoute, GraphSpace, SimulationGraph } from "./graph";
+import { resolveConcept, sceneMappingFor, type LanguageMapping, type SceneMapping } from "./mappings"; // the mapping of the model's language, the split-or-join rule, the model-wide data
 import { parseDecimal } from "./numbers"; // probabilities and parameters may be written with a comma or a dot
 import { DATA_CONCEPT_OWNERS, DISTRIBUTION_DATA, DISTRIBUTION_TYPES, NODE_CONCEPTS, type DataConcept, type DistributionType, type ElementConcept, type NodeConcept } from "./vocabulary";
 
@@ -70,17 +82,29 @@ interface MappedElement {
   data: Partial<Record<DataConcept, string>>; // data concept -> uuid of the META attribute that holds it, found by the name the mapping gives
 }
 
+/** A separate floor-plan model (case B) as the caller loaded it, with the mappings of its language. */
+export interface FloorPlanModel {
+  sceneType: SceneType; // its metamodel
+  sceneInstance: SceneInstance; // the model
+  mapping: LanguageMapping; // which of its classes play Place and Route
+  sceneMapping: SceneMapping; // where its Scale is
+}
+
 /**
  * Builds the simulation graph of a model.
  *
  * `sceneType` is the model's metamodel: it gives every element's metaclass and its name, the
  * meta attributes the mapping names, and the order of a table's columns, which a cell does
- * not know itself. `mapping` is the mapping of that metamodel (mappingFor in mappings.ts).
+ * not know itself. `mapping` is the mapping of that metamodel (mappingFor in mappings.ts),
+ * `sceneMapping` its model-wide data (sceneMappingFor). `floorPlan` is the model the process
+ * model's "Floor plan" refers to (case B; floorPlanReference tells which), loaded by the caller.
  */
 export function transformModel(
   sceneType: SceneType, // the metamodel
   sceneInstance: SceneInstance, // the model
   mapping: LanguageMapping, // which class plays which concept
+  sceneMapping: SceneMapping = sceneMappingFor(sceneType.name), // where Scale and Floor plan are; the language's own unless a test gives one
+  floorPlan: FloorPlanModel | null = null, // case B: the floor-plan model; null in case A or while it is not loaded
 ): SimulationGraph {
   const graph: SimulationGraph = { nodes: {}, flows: {}, generators: {}, variables: {}, issues: [] }; // filled below
   const issue = (elementId: string | null, message: string) => graph.issues.push({ elementId, message }); // one way to record a problem
@@ -101,7 +125,7 @@ export function transformModel(
   // its meta attribute of that name has the uuid "m-condition", so a flow's condition is its
   // attribute instance of "m-condition". A name the metamodel lacks is a mistake in the
   // mapping (e.g. a typo, or a class renamed since), reported once, not per element.
-  const classMappings = new Map<string, { concept: LanguageMapping[string]["concept"]; data: Partial<Record<DataConcept, string>> }>(); // metaclass uuid -> its mapping
+  const classMappings = new Map<string, { concept: LanguageMapping[string]["concept"]; data: Partial<Record<DataConcept, string>>; place?: true; route?: true }>(); // metaclass uuid -> its mapping
   for (const [className, classMapping] of Object.entries(mapping)) {
     const metaclass = metaclasses.find((candidate) => candidate.name === className); // the class the mapping means
     if (!metaclass) {
@@ -114,7 +138,7 @@ export function transformModel(
       if (attribute) data[dataConcept] = attribute.uuid; // found: read from every element of the class
       else issue(null, `The simulation mapping names the attribute "${attributeName}" of "${className}" as its ${dataConcept}, but the class has no such attribute.`); // spec 10, check 2
     }
-    classMappings.set(metaclass.uuid, { concept: classMapping.concept, data }); // relation instances carry their relation class in uuid_class too
+    classMappings.set(metaclass.uuid, { concept: classMapping.concept, data, place: classMapping.place, route: classMapping.route }); // relation instances carry their relation class in uuid_class too; the spatial roles for the space below
   }
 
   // Step 2: how many sequence flows lead into each element, which settles the role of a
@@ -280,7 +304,123 @@ export function transformModel(
     if (flow.target && graph.nodes[flow.target]) graph.nodes[flow.target].incoming.push(flow.id); // and arrive at the target on it
   }
 
+  // Pass 3, space (see the top of the file): only when the language maps anything spatial.
+  const spatial = Object.values(mapping).some((classMapping) => classMapping.place || classMapping.route || classMapping.data?.Location || classMapping.data?.Speed) || Object.keys(sceneMapping).length > 0; // e.g. BPMN 2.0: tasks are places; a language may also only refer to another language's places
+  if (spatial) {
+    for (const [concept, attributeName] of Object.entries(sceneMapping) as [string, string][]) {
+      if (!sceneType.attributes?.some((attribute) => attribute.name === attributeName)) issue(null, `The simulation mapping names the model attribute "${attributeName}" as its ${concept}, but the metamodel "${sceneType.name}" has no such attribute.`); // spec 10, check 2, as for a class attribute
+    }
+    const floorPlanId = floorPlanReference(sceneType, sceneInstance, sceneMapping); // case B when set
+    const space: GraphSpace = { floorPlan: floorPlanId, scale: 1, places: {}, routes: {}, placeOf: {}, locationOf: {}, speedOf: {} }; // filled below
+
+    for (const flowId of Object.keys(graph.flows)) {
+      const text = textOf(flowId, "Speed"); // e.g. "1,5"; "" when not given
+      space.speedOf[flowId] = text === "" ? 0 : parseDecimal(text); // empty: no transport (D2); a negative number or text is kept for the validator
+    }
+    for (const nodeId of Object.keys(graph.nodes)) {
+      const target = dataOf(nodeId, "Location")?.role_instance_from?.uuid_has_reference_class_instance; // the element the Location refers to, in whichever model
+      if (target) space.locationOf[nodeId] = target; // also in case A, so the validator can say it is not used there
+    }
+
+    if (floorPlanId === null) {
+      // Case A: this model is its own floor plan.
+      space.scale = scaleOf(sceneType, sceneInstance, sceneMapping); // its own Scale
+      for (const nodeId of Object.keys(graph.nodes)) {
+        const element = elements.get(nodeId)!; // every node comes from an element of this model
+        if (!classMappings.get(element.uuid_class)?.place) continue; // e.g. a gateway: no place, it only passes tokens on
+        space.places[nodeId] = { id: nodeId, label: graph.nodes[nodeId].label, position: positionOf(element) }; // where it is drawn
+        space.placeOf[nodeId] = nodeId; // it is its own place
+      }
+      for (const flow of Object.values(graph.flows)) {
+        if (!classMappings.get(elements.get(flow.id)!.uuid_class)?.route) continue; // `!`: a flow comes from a line of this model; a class that plays no Route is no way
+        space.routes[flow.id] = { id: flow.id, label: flow.label, from: flow.source, to: flow.target, length: lineLength(relations.get(flow.id)!, elements) } satisfies GraphRoute; // the token walks along it, by its own uuid
+      }
+    } else if (floorPlan === null || floorPlan.sceneInstance.uuid !== floorPlanId) {
+      issue(null, `The floor plan of this model could not be read: the model it refers to is not loaded.`); // spec 10, check 2: without it no place is known
+    } else {
+      // Case B: the places and routes of the floor-plan model; nothing else of it is read.
+      const planRoles = rolesOf(floorPlan.sceneType, floorPlan.mapping); // its metaclass uuid -> its spatial roles
+      const planElements = new Map<string, ClassInstance>([...floorPlan.sceneInstance.class_instances.map((instance) => [instance.uuid, instance] as const), ...floorPlan.sceneInstance.relationclasses_instances.map((relation) => [relation.uuid, relation] as const)]); // boxes, bendpoints and lines of the floor plan
+      space.scale = scaleOf(floorPlan.sceneType, floorPlan.sceneInstance, floorPlan.sceneMapping); // its positions are the ones measured (D3)
+      for (const element of floorPlan.sceneInstance.class_instances) {
+        if (planRoles.get(element.uuid_class)?.place) space.places[element.uuid] = { id: element.uuid, label: nameOf(element), position: positionOf(element) } satisfies GraphPlace; // a place of the floor plan
+      }
+      for (const relation of floorPlan.sceneInstance.relationclasses_instances) {
+        if (!planRoles.get(relation.uuid_class)?.route) continue; // e.g. a random generator: no way to walk
+        space.routes[relation.uuid] = {
+          id: relation.uuid, // the line
+          label: nameOf(relation), // its name
+          from: relation.role_instance_from?.uuid_has_reference_class_instance ?? null, // one end
+          to: relation.role_instance_to?.uuid_has_reference_class_instance ?? null, // the other
+          length: lineLength(relation, planElements), // through its bendpoints
+        } satisfies GraphRoute;
+      }
+      for (const [nodeId, target] of Object.entries(space.locationOf)) {
+        if (space.places[target]) space.placeOf[nodeId] = target; // a Location that names no place of the floor plan gives no place; the validator reports it
+      }
+    }
+    graph.space = space; // the process part of the graph stays as it was
+  }
+
   return graph; // plain data from here on
+}
+
+/**
+ * The uuid of the model the "Floor plan" of `sceneInstance` refers to, or null when it is
+ * empty, not mapped or not a reference to a model (case A). The session calls it to know which
+ * model to load before transformModel.
+ */
+export function floorPlanReference(sceneType: SceneType, sceneInstance: SceneInstance, sceneMapping: SceneMapping = sceneMappingFor(sceneType.name)): string | null {
+  if (!sceneMapping.FloorPlan) return null; // the language has no floor-plan attribute
+  return sceneAttribute(sceneType, sceneInstance, sceneMapping.FloorPlan)?.role_instance_from?.uuid_has_reference_scene_instance ?? null; // a reference to a whole model is stored in its role instance
+}
+
+/** The model's own instance of its attribute `attributeName`; undefined when the metamodel has no such attribute, null when the model has no instance of it. */
+function sceneAttribute(sceneType: SceneType, sceneInstance: SceneInstance, attributeName: string): AttributeInstance | null | undefined {
+  const meta = sceneType.attributes?.find((attribute) => attribute.name === attributeName); // the meta attribute, by name as the mapping gives it
+  if (!meta) return undefined; // reported by transformModel for the process model
+  return sceneInstance.attribute_instances?.find((instance) => instance.uuid_attribute === meta.uuid) ?? null; // the client adds missing model attributes when a model is opened
+}
+
+/** Metres per scene unit of a model: 1 when not given (as in AR), the number as read, null when it is no number (the validator reports it). */
+function scaleOf(sceneType: SceneType, sceneInstance: SceneInstance, sceneMapping: SceneMapping): number | null {
+  if (!sceneMapping.Scale) return 1; // the language has no Scale
+  const text = (sceneAttribute(sceneType, sceneInstance, sceneMapping.Scale)?.value ?? "").trim(); // e.g. "0,5"
+  return text === "" || UNSET_VALUES.includes(text) ? 1 : parseDecimal(text); // not given: one unit is one metre
+}
+
+/** The spatial roles of each metaclass of `sceneType`, by uuid, as `mapping` gives them by name; classes without a role are absent. */
+function rolesOf(sceneType: SceneType, mapping: LanguageMapping): Map<string, { place?: true; route?: true }> {
+  const roles = new Map<string, { place?: true; route?: true }>(); // metaclass uuid -> its roles
+  for (const metaclass of [...sceneType.classes, ...sceneType.relationclasses]) {
+    const classMapping = Object.hasOwn(mapping, metaclass.name) ? mapping[metaclass.name] : undefined; // hasOwn, as in mappingFor
+    if (classMapping?.place || classMapping?.route) roles.set(metaclass.uuid, { place: classMapping.place, route: classMapping.route });
+  }
+  return roles; // a missing class name was reported when the floor plan's language was used as a process, if ever; here it simply plays no role
+}
+
+/** An element's drawn position, in scene units; 0 where MMAR stores no coordinate. */
+function positionOf(element: ClassInstance): { x: number; y: number; z: number } {
+  const point = element.coordinates_2d; // x, y and z, despite its name
+  return { x: point?.x ?? 0, y: point?.y ?? 0, z: point?.z ?? 0 };
+}
+
+/**
+ * The drawn length of a line in scene units: centre to centre through its points in order
+ * (source, bendpoints, target), each piece a straight segment in 3D (Plan3 D4). The positions
+ * are the current ones of the elements the points name, since the points' own coordinates can
+ * be stale. null when a point names no element of the model.
+ * Example: (0,0,0) → bendpoint (3,0,0) → (3,4,0): 3 + 4 = 7.
+ */
+function lineLength(relation: RelationclassInstance, elements: Map<string, ClassInstance>): number | null {
+  const points = ((relation.line_points ?? []) as { UUID?: string }[]).map((point) => elements.get(point.UUID ?? "")); // the elements in the order the line passes them
+  if (points.length < 2 || points.some((element) => !element)) return null; // a line without its ends, or a point that is gone
+  let length = 0; // summed segment by segment
+  for (let i = 1; i < points.length; i++) {
+    const [a, b] = [positionOf(points[i - 1]!), positionOf(points[i]!)]; // `!`: checked above
+    length += Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z); // one straight piece
+  }
+  return length;
 }
 
 /**

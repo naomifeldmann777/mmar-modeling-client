@@ -21,6 +21,7 @@
  * Source: spec 7 (nodes are executed, sequence flows carry the tokens, variables and
  * random generators are neither), spec 6 (variables, draws, conditions), spec 5.2 (a
  * TransitionCondition becomes a guard, a distribution determines the values to draw).
+ * The optional `space` comes from "Spatial Process Simulation in MMAR" (Plan3, step 2).
  */
 import type { DataConcept, NodeConcept } from "./vocabulary"; // the graph only ever speaks in concepts
 
@@ -31,6 +32,55 @@ export interface SimulationGraph {
   generators: Record<string, GraphGenerator>; // where a value is drawn, from what, into which variable (spec 6.2)
   variables: Record<string, GraphVariable>; // the values a token carries (spec 6.1)
   issues: GraphIssue[]; // what could not be translated; the validator reports these (plan 6)
+  // Where things are, for the spatial simulation. Present only when the language maps anything
+  // spatial (transformer.ts); a model without space has exactly the graph it had before.
+  space?: GraphSpace;
+}
+
+/**
+ * The space of a model: its places, how far apart they are, and how fast tokens are carried.
+ * Kept apart from nodes and flows, so the process part of the graph is the same with or
+ * without space.
+ *
+ * Which model the places and routes come from depends on the process model's "Floor plan":
+ * - empty (case A): the process model itself. Every node whose class plays Place is its own
+ *   place, at its drawn position; every flow whose class plays Route is a route, with its drawn
+ *   length. A token walks along exactly the flows it takes, looked up by the flow's uuid.
+ * - another model (case B): the places and routes of that model; a node's place is the one
+ *   its Location refers to. The routes form a network: between two places the shortest way.
+ *
+ * Examples:
+ *   case A   placeOf { lager: "lager" }       routes { f1: { from: "check", to: "lager", length: 7 } }
+ *   case B   placeOf { lager: "warehouse" }   routes { r1: { from: "warehouse", to: "ramp", length: 40 } }
+ *
+ * `locationOf` is what the model says, `placeOf` what the analysis uses: a Location that
+ * names no place of the floor plan stays in locationOf, so the validator can report it, but
+ * gives no place.
+ */
+export interface GraphSpace {
+  floorPlan: string | null; // uuid of the floor-plan model (case B); null: the process model is its own floor plan (case A)
+  scale: number | null; // metres per scene unit of the floor-plan model; 1 when not given; null when given but not a number (the validator reports it)
+  places: Record<string, GraphPlace>; // the Places of the floor-plan model, by uuid
+  routes: Record<string, GraphRoute>; // the Routes of the floor-plan model, by uuid: case A the process flows, case B the lines of the floor plan
+  placeOf: Record<string, string>; // node uuid -> uuid of its Place, the one the analysis uses; a node without a place is absent
+  locationOf: Record<string, string>; // node uuid -> uuid its Location refers to, as given, also a wrong one, so the validator can report it
+  speedOf: Record<string, number | null>; // process flow uuid -> metres per second; 0 when empty or 0 (no transport); null when not a number
+}
+
+/** A place: an element with a real position. */
+export interface GraphPlace {
+  id: string; // uuid of the element
+  label: string; // its name, for messages and conflicts
+  position: { x: number; y: number; z: number }; // its drawn position, in scene units of its model
+}
+
+/** A route: a drawn line between places, walkable both ways (case A a process flow, case B a line of the floor plan). */
+export interface GraphRoute {
+  id: string; // uuid of the line
+  label: string; // its name, for messages
+  from: string | null; // uuid of one end; null when that end is no element
+  to: string | null; // uuid of the other end
+  length: number | null; // drawn length in scene units, through its bendpoints; null when its points cannot be read
 }
 
 /** An element mapped to a node concept: Activity, Start, Decision, AND-Join, … */

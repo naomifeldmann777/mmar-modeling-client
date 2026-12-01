@@ -312,3 +312,125 @@ describe("transformModel: elements that cannot carry their concept", () => {
     expect(graph.issues).toHaveLength(1); // spec 10, check 2
   });
 });
+
+// ---------------------------------------------------------------------------------
+// Space (Plan3, step 2)
+// ---------------------------------------------------------------------------------
+
+describe("transformModel: space", () => {
+  // A small spatial language: tasks are Places with a Location, flows are Routes with a Speed;
+  // the model has a Scale and a Floor plan.
+  const spatialType = {
+    name: "Spatial test language",
+    classes: ["Start", "Task", "End", "Kink"].map((className) => ({ uuid: `s-${className}`, name: className, attributes: className === "Task" ? [nameAttribute, plainAttribute("s-loc", "Loc")] : [nameAttribute] })), // only a task has a Location
+    relationclasses: [{ uuid: "s-flow", name: "Flow", attributes: [nameAttribute, plainAttribute("s-speed", "Speed")] }],
+    attributes: [plainAttribute("s-scale", "Scale"), plainAttribute("s-plan", "Plan")], // the model's own attributes
+  } as unknown as SceneType;
+  const SPATIAL: LanguageMapping = {
+    Start: { concept: "Start" },
+    Task: { concept: "Activity", data: { Location: "Loc" }, place: true }, // a task is a place; in case B it refers to one
+    End: { concept: "End" },
+    Flow: { concept: "SequenceFlow", data: { Speed: "Speed" }, route: true }, // a flow is a way
+  };
+  const MODEL_DATA = { Scale: "Scale", FloorPlan: "Plan" }; // where the model-wide data is
+
+  /** A box at (x, y, z), with its Location referring to `location` if given. */
+  const at = (id: string, className: string, [x, y, z]: number[], location?: string) => ({
+    uuid: id,
+    uuid_class: `s-${className}`,
+    coordinates_2d: { x, y, z }, // where it is drawn
+    attribute_instance: [name(id, id), ...(location ? [{ uuid: `${id}-loc`, uuid_attribute: "s-loc", value: location, table_attributes: [], role_instance_from: { uuid_has_reference_class_instance: location } }] : [])],
+  });
+  /** A flow through the points `via` (element uuids, source first, target last) with the Speed text `speed`. */
+  const way = (id: string, via: string[], speed: string) => ({
+    uuid: id,
+    uuid_class: "s-flow",
+    uuid_relationclass: "s-flow",
+    attribute_instance: [name(id, id), plain(id, "s-speed", speed)],
+    role_instance_from: { uuid_has_reference_class_instance: via[0] },
+    role_instance_to: { uuid_has_reference_class_instance: via[via.length - 1] },
+    line_points: via.map((UUID) => ({ UUID, Point: { x: 99, y: 99, z: 99 } })), // the stored points are stale on purpose: the elements' positions count
+  });
+  /** A model with its Scale text and, if given, its Floor plan referring to the model `plan`. */
+  const model = (uuid: string, boxes: object[], lines: object[], scale: string, plan?: string) =>
+    ({
+      uuid,
+      class_instances: boxes,
+      relationclasses_instances: lines,
+      attribute_instances: [plain(uuid, "s-scale", scale), { uuid: `${uuid}-plan`, uuid_attribute: "s-plan", value: plan ?? "", table_attributes: [], ...(plan ? { role_instance_from: { uuid_has_reference_scene_instance: plan } } : {}) }],
+    }) as unknown as SceneInstance;
+
+  it("case A: reads the tasks as their own places and the flows' drawn lengths, Speed and Scale", () => {
+    const process = model(
+      "process",
+      [at("start", "Start", [-10, 0, 0]), at("a", "Task", [0, 0, 0]), at("kink", "Kink", [3, 0, 0]), at("b", "Task", [3, 4, 0]), at("end", "End", [3, 4, 2])],
+      [way("f1", ["start", "a"], ""), way("f2", ["a", "kink", "b"], "1,5"), way("f3", ["b", "end"], "abc")],
+      "0,5",
+    );
+    expect(transformModel(spatialType, process, SPATIAL, MODEL_DATA).space).toEqual({
+      floorPlan: null, // its own floor plan
+      scale: 0.5,
+      places: { a: { id: "a", label: "a", position: { x: 0, y: 0, z: 0 } }, b: { id: "b", label: "b", position: { x: 3, y: 4, z: 0 } } }, // Start and End are no places
+      routes: { // case A: the process flows are the routes
+        f1: { id: "f1", label: "f1", from: "start", to: "a", length: 10 },
+        f2: { id: "f2", label: "f2", from: "a", to: "b", length: 7 }, // around its bendpoint, 3 + 4
+        f3: { id: "f3", label: "f3", from: "b", to: "end", length: 2 }, // only in height
+      },
+      placeOf: { a: "a", b: "b" }, // each task is its own place
+      locationOf: {},
+      speedOf: { f1: 0, f2: 1.5, f3: null }, // empty: no transport; a comma; text for the validator
+    });
+  });
+
+  it("case B: reads only the places and routes of the floor plan, and each task's place from its Location", () => {
+    const plan = model(
+      "plan-1",
+      [at("warehouse", "Task", [0, 0, 0]), at("ramp", "Task", [30, 0, 0]), at("printer", "Task", [30, 40, 0]), at("junction", "Kink", [0, 40, 0])],
+      [way("r1", ["warehouse", "ramp"], "0"), way("r2", ["ramp", "printer"], "0"), way("r3", ["warehouse", "junction", "printer"], "0")],
+      "2",
+    );
+    const process = model(
+      "process",
+      [at("start", "Start", [0, 0, 0]), at("a", "Task", [100, 0, 0], "warehouse"), at("b", "Task", [200, 0, 0], "nowhere"), at("end", "End", [300, 0, 0])], // drawn anywhere: their positions do not count
+      [way("f1", ["start", "a"], "0"), way("f2", ["a", "b"], "1"), way("f3", ["b", "end"], "0")],
+      "",
+      "plan-1",
+    );
+    const space = transformModel(spatialType, process, SPATIAL, MODEL_DATA, { sceneType: spatialType, sceneInstance: plan, mapping: SPATIAL, sceneMapping: MODEL_DATA }).space!;
+    expect(space.floorPlan).toBe("plan-1");
+    expect(space.scale).toBe(2); // the floor plan's, not the process model's
+    expect(Object.keys(space.places)).toEqual(["warehouse", "ramp", "printer"]); // the junction is no place
+    expect(space.routes.r3).toEqual({ id: "r3", label: "r3", from: "warehouse", to: "printer", length: 70 }); // 40 up to the junction, 30 across
+    expect(space.placeOf).toEqual({ a: "warehouse" }); // "nowhere" is no place of the floor plan
+    expect(space.locationOf).toEqual({ a: "warehouse", b: "nowhere" }); // as given, for the validator
+    expect(Object.keys(space.routes)).toEqual(["r1", "r2", "r3"]); // only the floor plan's lines: the process flows are no ways in case B
+    expect(space.speedOf).toEqual({ f1: 0, f2: 1, f3: 0 }); // but they say how fast
+  });
+
+  it("case B: says so when the floor-plan model is not loaded", () => {
+    const process = model("process", [at("start", "Start", [0, 0, 0]), at("end", "End", [1, 0, 0])], [way("f1", ["start", "end"], "0")], "", "plan-1");
+    const graph = transformModel(spatialType, process, SPATIAL, MODEL_DATA); // no floor plan given
+    expect(graph.space?.places).toEqual({});
+    expect(graph.issues.map((issue) => issue.message)).toEqual(["The floor plan of this model could not be read: the model it refers to is not loaded."]);
+  });
+
+  it("reports a model attribute the mapping names but the metamodel lacks", () => {
+    const process = model("process", [at("start", "Start", [0, 0, 0]), at("end", "End", [1, 0, 0])], [way("f1", ["start", "end"], "0")], "");
+    const graph = transformModel(spatialType, process, SPATIAL, { Scale: "Scale (m per unit)", FloorPlan: "Plan" });
+    expect(graph.issues.map((issue) => issue.message)).toEqual(['The simulation mapping names the model attribute "Scale (m per unit)" as its Scale, but the metamodel "Spatial test language" has no such attribute.']);
+  });
+
+  it("adds no space when the language maps nothing spatial", () => {
+    const process = model("process", [at("start", "Start", [0, 0, 0]), at("end", "End", [1, 0, 0])], [way("f1", ["start", "end"], "1")], "");
+    const plain = { ...SPATIAL, Task: { concept: "Activity" as const }, Flow: { concept: "SequenceFlow" as const } }; // no place, no route, no Location, no Speed
+    expect(transformModel(spatialType, process, plain, {}).space).toBeUndefined(); // the graph is as it was before space
+  });
+
+  it("adds space for a language without places of its own that refers to a floor plan in another language", () => {
+    const plan = model("plan-1", [at("printer", "Task", [0, 0, 0])], [], "1");
+    const process = model("process", [at("start", "Start", [0, 0, 0]), at("a", "Task", [5, 0, 0], "printer"), at("end", "End", [9, 0, 0])], [way("f1", ["start", "a"], "1"), way("f2", ["a", "end"], "0")], "", "plan-1");
+    const referring = { ...SPATIAL, Task: { concept: "Activity" as const, data: { Location: "Loc" } }, Flow: { concept: "SequenceFlow" as const, data: { Speed: "Speed" } } }; // no place, no route: only Location, Speed and the model data
+    const space = transformModel(spatialType, process, referring, MODEL_DATA, { sceneType: spatialType, sceneInstance: plan, mapping: SPATIAL, sceneMapping: MODEL_DATA }).space;
+    expect(space?.placeOf).toEqual({ a: "printer" }); // its place comes from the floor plan's language
+  });
+});
