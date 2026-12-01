@@ -6,7 +6,8 @@
  * - The menu entry "Process Simulation → Path Analysis" calls `openPathAnalysis`. It opens
  *   the panel on the model of the active tab, empty: the user sets the runs and the seed.
  * - The panel's "Start" calls `runPathAnalysis`. It reads the model as it is now, picks the
- *   mapping of its scene type, builds the graph, runs the analysis in portions, reporting the
+ *   mapping of its scene type, loads its floor plan when it refers to one (floor-plan-loader,
+ *   case B), builds the graph, runs the analysis in portions, reporting the
  *   progress to the store, and hands the result to the store. Starting again later analyses
  *   the model as it is then.
  * - The progress dialog's "Cancel" calls `cancelPathAnalysis`: the analysis stops after its
@@ -41,12 +42,13 @@ import type { SceneInstance } from "@gds";
 import { globalObject } from "@/engine"; // the open tabs
 import { eventBus, type Subscription } from "@/resources/services/event-bus"; // tab changes
 import { logger } from "@/resources/services/logger"; // "error" shows the message in the snackbar
-import { mappingFor } from "@/resources/process-simulation/mappings"; // the mapping of the model's language
+import { mappingFor, sceneMappingFor } from "@/resources/process-simulation/mappings"; // the mapping of the model's language, and its model-wide data (Scale, Floor plan)
 import { analysePathsInPortions, type PathAnalysisOptions } from "@/resources/process-simulation/path-analysis"; // the runs, in portions so the progress can be drawn
 import { pathAnalysisCsv } from "@/resources/process-simulation/path-report"; // the result as CSV text
 import { transformModel } from "@/resources/process-simulation/transformer"; // model + mapping -> graph
 import { usePathAnalysisStore } from "@/resources/store/pathAnalysisStore"; // the result, shared with the panel
 import { useProcessSimulationStore } from "@/resources/store/processSimulationStore"; // whether the stepper is open
+import { loadFloorPlan } from "./floor-plan-loader"; // case B: the model the places are in
 import { stopStepper } from "./stepper-session"; // the stepper gives way to the path analysis
 
 const CHANGE_CHECK_MS = 1000; // how often the model is compared with the analysed one
@@ -91,10 +93,12 @@ export async function runPathAnalysis(options: PathAnalysisOptions): Promise<voi
     store.showMessage(`The process simulation has no mapping for the metamodel "${tab.sceneType.name}", so it cannot analyse this model.`); // as for the stepper
     return;
   }
-  const graph = transformModel(tab.sceneType, tab.sceneInstance, mapping); // the model as it is now
   const analysed = fingerprint(tab.sceneInstance); // taken now: should the model change during the analysis, the result is marked outdated
   cancelRequested = false; // a "Cancel" of an earlier analysis does not count
-  store.setProgress({ done: 0, total: options.runs }); // the dialog opens
+  store.setProgress({ done: 0, total: options.runs }); // the dialog opens, already while the floor plan loads, so nothing can change the model meanwhile
+  const floorPlan = await loadFloorPlan(tab.sceneType, tab.sceneInstance); // null in case A
+  if (!usePathAnalysisStore.getState().active) return; // closed while the floor plan loaded
+  const graph = transformModel(tab.sceneType, tab.sceneInstance, mapping, { sceneMapping: sceneMappingFor(tab.sceneType.name), floorPlan }); // the model as it is now, with its space: only the path analysis measures transport
   const result = await analysePathsInPortions(graph, options, {
     onProgress: (done, total) => usePathAnalysisStore.getState().setProgress({ done, total }), // the bar moves
     pause: nextFrame, // the browser draws it

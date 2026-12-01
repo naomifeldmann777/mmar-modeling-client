@@ -367,7 +367,7 @@ describe("transformModel: space", () => {
       [way("f1", ["start", "a"], ""), way("f2", ["a", "kink", "b"], "1,5"), way("f3", ["b", "end"], "abc")],
       "0,5",
     );
-    expect(transformModel(spatialType, process, SPATIAL, MODEL_DATA).space).toEqual({
+    expect(transformModel(spatialType, process, SPATIAL, { sceneMapping: MODEL_DATA, floorPlan: null }).space).toEqual({
       floorPlan: null, // its own floor plan
       scale: 0.5,
       places: { a: { id: "a", label: "a", position: { x: 0, y: 0, z: 0 } }, b: { id: "b", label: "b", position: { x: 3, y: 4, z: 0 } } }, // Start and End are no places
@@ -396,7 +396,7 @@ describe("transformModel: space", () => {
       "",
       "plan-1",
     );
-    const space = transformModel(spatialType, process, SPATIAL, MODEL_DATA, { sceneType: spatialType, sceneInstance: plan, mapping: SPATIAL, sceneMapping: MODEL_DATA }).space!;
+    const space = transformModel(spatialType, process, SPATIAL, { sceneMapping: MODEL_DATA, floorPlan: { sceneType: spatialType, sceneInstance: plan, mapping: SPATIAL, sceneMapping: MODEL_DATA } }).space!;
     expect(space.floorPlan).toBe("plan-1");
     expect(space.scale).toBe(2); // the floor plan's, not the process model's
     expect(Object.keys(space.places)).toEqual(["warehouse", "ramp", "printer"]); // the junction is no place
@@ -407,30 +407,37 @@ describe("transformModel: space", () => {
     expect(space.speedOf).toEqual({ f1: 0, f2: 1, f3: 0 }); // but they say how fast
   });
 
+  it("reads no space, and so reports no floor plan, when the caller asks for none (the stepper)", () => {
+    const process = model("process", [at("start", "Start", [0, 0, 0]), at("end", "End", [1, 0, 0])], [way("f1", ["start", "end"], "abc")], "", "plan-1"); // a floor plan that is not loaded, and a Speed that is no number
+    const graph = transformModel(spatialType, process, SPATIAL); // no space asked for
+    expect(graph.space).toBeUndefined();
+    expect(graph.issues).toEqual([]); // nothing of the space can stop the stepper
+  });
+
   it("case B: says so when the floor-plan model is not loaded", () => {
     const process = model("process", [at("start", "Start", [0, 0, 0]), at("end", "End", [1, 0, 0])], [way("f1", ["start", "end"], "0")], "", "plan-1");
-    const graph = transformModel(spatialType, process, SPATIAL, MODEL_DATA); // no floor plan given
+    const graph = transformModel(spatialType, process, SPATIAL, { sceneMapping: MODEL_DATA, floorPlan: null }); // the floor plan could not be loaded
     expect(graph.space?.places).toEqual({});
-    expect(graph.issues.map((issue) => issue.message)).toEqual(["The floor plan of this model could not be read: the model it refers to is not loaded."]);
+    expect(graph.issues.map((issue) => issue.message)).toEqual(["The floor plan of this model could not be read: the model it refers to could not be loaded, or its language has no simulation mapping."]);
   });
 
   it("reports a model attribute the mapping names but the metamodel lacks", () => {
     const process = model("process", [at("start", "Start", [0, 0, 0]), at("end", "End", [1, 0, 0])], [way("f1", ["start", "end"], "0")], "");
-    const graph = transformModel(spatialType, process, SPATIAL, { Scale: "Scale (m per unit)", FloorPlan: "Plan" });
+    const graph = transformModel(spatialType, process, SPATIAL, { sceneMapping: { Scale: "Scale (m per unit)", FloorPlan: "Plan" }, floorPlan: null });
     expect(graph.issues.map((issue) => issue.message)).toEqual(['The simulation mapping names the model attribute "Scale (m per unit)" as its Scale, but the metamodel "Spatial test language" has no such attribute.']);
   });
 
   it("adds no space when the language maps nothing spatial", () => {
     const process = model("process", [at("start", "Start", [0, 0, 0]), at("end", "End", [1, 0, 0])], [way("f1", ["start", "end"], "1")], "");
     const plain = { ...SPATIAL, Task: { concept: "Activity" as const }, Flow: { concept: "SequenceFlow" as const } }; // no place, no route, no Location, no Speed
-    expect(transformModel(spatialType, process, plain, {}).space).toBeUndefined(); // the graph is as it was before space
+    expect(transformModel(spatialType, process, plain, { sceneMapping: {}, floorPlan: null }).space).toBeUndefined(); // the graph is as it was before space
   });
 
   it("adds space for a language without places of its own that refers to a floor plan in another language", () => {
     const plan = model("plan-1", [at("printer", "Task", [0, 0, 0])], [], "1");
     const process = model("process", [at("start", "Start", [0, 0, 0]), at("a", "Task", [5, 0, 0], "printer"), at("end", "End", [9, 0, 0])], [way("f1", ["start", "a"], "1"), way("f2", ["a", "end"], "0")], "", "plan-1");
     const referring = { ...SPATIAL, Task: { concept: "Activity" as const, data: { Location: "Loc" } }, Flow: { concept: "SequenceFlow" as const, data: { Speed: "Speed" } } }; // no place, no route: only Location, Speed and the model data
-    const space = transformModel(spatialType, process, referring, MODEL_DATA, { sceneType: spatialType, sceneInstance: plan, mapping: SPATIAL, sceneMapping: MODEL_DATA }).space;
+    const space = transformModel(spatialType, process, referring, { sceneMapping: MODEL_DATA, floorPlan: { sceneType: spatialType, sceneInstance: plan, mapping: SPATIAL, sceneMapping: MODEL_DATA } }).space;
     expect(space?.placeOf).toEqual({ a: "printer" }); // its place comes from the floor plan's language
   });
 });

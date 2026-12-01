@@ -49,8 +49,10 @@
  * An ExecutionTime is read as a whole number of seconds; an empty one is 0, anything else
  * that is not a whole number of 0 or more is kept as null for the validator (check 27).
  *
- * Space (Plan3, step 2), only when the language maps anything spatial (a Place or Route class,
- * a Location or Speed, a Scale or Floor plan), so also a language without places of its own
+ * Space (Plan3, steps 2 and 3), only when the caller asks for it (`space`: the path analysis,
+ * which measures transport; the stepper knows no time and asks for none, so a mistake in the
+ * space never stops it) and the language maps anything spatial (a Place or Route class, a
+ * Location or Speed, a Scale or Floor plan), so also a language without places of its own
  * that refers to the places of a floor plan in another language: the result's `space`
  * (graph.ts). The process model's "Floor plan" (a model attribute, SCENE_MAPPINGS) says where
  * the places are. Empty (case A): this model; its Place elements are places at their drawn
@@ -82,6 +84,12 @@ interface MappedElement {
   data: Partial<Record<DataConcept, string>>; // data concept -> uuid of the META attribute that holds it, found by the name the mapping gives
 }
 
+/** What the transformer needs to read a model's space. */
+export interface SpaceInput {
+  sceneMapping: SceneMapping; // where the model's Scale and Floor plan are (sceneMappingFor)
+  floorPlan: FloorPlanModel | null; // case B: the model "Floor plan" refers to, loaded by the caller; null in case A or when it could not be loaded
+}
+
 /** A separate floor-plan model (case B) as the caller loaded it, with the mappings of its language. */
 export interface FloorPlanModel {
   sceneType: SceneType; // its metamodel
@@ -95,16 +103,15 @@ export interface FloorPlanModel {
  *
  * `sceneType` is the model's metamodel: it gives every element's metaclass and its name, the
  * meta attributes the mapping names, and the order of a table's columns, which a cell does
- * not know itself. `mapping` is the mapping of that metamodel (mappingFor in mappings.ts),
- * `sceneMapping` its model-wide data (sceneMappingFor). `floorPlan` is the model the process
- * model's "Floor plan" refers to (case B; floorPlanReference tells which), loaded by the caller.
+ * not know itself. `mapping` is the mapping of that metamodel (mappingFor in mappings.ts).
+ * `space` asks for the model's space (the path analysis): its model-wide mapping and, in case
+ * B, the floor-plan model (floorPlanReference tells which). Without it, the graph has no space.
  */
 export function transformModel(
   sceneType: SceneType, // the metamodel
   sceneInstance: SceneInstance, // the model
   mapping: LanguageMapping, // which class plays which concept
-  sceneMapping: SceneMapping = sceneMappingFor(sceneType.name), // where Scale and Floor plan are; the language's own unless a test gives one
-  floorPlan: FloorPlanModel | null = null, // case B: the floor-plan model; null in case A or while it is not loaded
+  space: SpaceInput | null = null, // null: no space is read (the stepper)
 ): SimulationGraph {
   const graph: SimulationGraph = { nodes: {}, flows: {}, generators: {}, variables: {}, issues: [] }; // filled below
   const issue = (elementId: string | null, message: string) => graph.issues.push({ elementId, message }); // one way to record a problem
@@ -304,50 +311,52 @@ export function transformModel(
     if (flow.target && graph.nodes[flow.target]) graph.nodes[flow.target].incoming.push(flow.id); // and arrive at the target on it
   }
 
-  // Pass 3, space (see the top of the file): only when the language maps anything spatial.
+  // Pass 3, space (see the top of the file): only when asked for and the language maps anything spatial.
+  const sceneMapping = space?.sceneMapping ?? {}; // where Scale and Floor plan are
+  const floorPlan = space?.floorPlan ?? null; // case B: the floor-plan model
   const spatial = Object.values(mapping).some((classMapping) => classMapping.place || classMapping.route || classMapping.data?.Location || classMapping.data?.Speed) || Object.keys(sceneMapping).length > 0; // e.g. BPMN 2.0: tasks are places; a language may also only refer to another language's places
-  if (spatial) {
+  if (space && spatial) {
     for (const [concept, attributeName] of Object.entries(sceneMapping) as [string, string][]) {
       if (!sceneType.attributes?.some((attribute) => attribute.name === attributeName)) issue(null, `The simulation mapping names the model attribute "${attributeName}" as its ${concept}, but the metamodel "${sceneType.name}" has no such attribute.`); // spec 10, check 2, as for a class attribute
     }
     const floorPlanId = floorPlanReference(sceneType, sceneInstance, sceneMapping); // case B when set
-    const space: GraphSpace = { floorPlan: floorPlanId, scale: 1, places: {}, routes: {}, placeOf: {}, locationOf: {}, speedOf: {} }; // filled below
+    const result: GraphSpace = { floorPlan: floorPlanId, scale: 1, places: {}, routes: {}, placeOf: {}, locationOf: {}, speedOf: {} }; // filled below
 
     for (const flowId of Object.keys(graph.flows)) {
       const text = textOf(flowId, "Speed"); // e.g. "1,5"; "" when not given
-      space.speedOf[flowId] = text === "" ? 0 : parseDecimal(text); // empty: no transport (D2); a negative number or text is kept for the validator
+      result.speedOf[flowId] = text === "" ? 0 : parseDecimal(text); // empty: no transport (D2); a negative number or text is kept for the validator
     }
     for (const nodeId of Object.keys(graph.nodes)) {
       const target = dataOf(nodeId, "Location")?.role_instance_from?.uuid_has_reference_class_instance; // the element the Location refers to, in whichever model
-      if (target) space.locationOf[nodeId] = target; // also in case A, so the validator can say it is not used there
+      if (target) result.locationOf[nodeId] = target; // also in case A, so the validator can say it is not used there
     }
 
     if (floorPlanId === null) {
       // Case A: this model is its own floor plan.
-      space.scale = scaleOf(sceneType, sceneInstance, sceneMapping); // its own Scale
+      result.scale = scaleOf(sceneType, sceneInstance, sceneMapping); // its own Scale
       for (const nodeId of Object.keys(graph.nodes)) {
         const element = elements.get(nodeId)!; // every node comes from an element of this model
         if (!classMappings.get(element.uuid_class)?.place) continue; // e.g. a gateway: no place, it only passes tokens on
-        space.places[nodeId] = { id: nodeId, label: graph.nodes[nodeId].label, position: positionOf(element) }; // where it is drawn
-        space.placeOf[nodeId] = nodeId; // it is its own place
+        result.places[nodeId] = { id: nodeId, label: graph.nodes[nodeId].label, position: positionOf(element) }; // where it is drawn
+        result.placeOf[nodeId] = nodeId; // it is its own place
       }
       for (const flow of Object.values(graph.flows)) {
         if (!classMappings.get(elements.get(flow.id)!.uuid_class)?.route) continue; // `!`: a flow comes from a line of this model; a class that plays no Route is no way
-        space.routes[flow.id] = { id: flow.id, label: flow.label, from: flow.source, to: flow.target, length: lineLength(relations.get(flow.id)!, elements) } satisfies GraphRoute; // the token walks along it, by its own uuid
+        result.routes[flow.id] = { id: flow.id, label: flow.label, from: flow.source, to: flow.target, length: lineLength(relations.get(flow.id)!, elements) } satisfies GraphRoute; // the token walks along it, by its own uuid
       }
     } else if (floorPlan === null || floorPlan.sceneInstance.uuid !== floorPlanId) {
-      issue(null, `The floor plan of this model could not be read: the model it refers to is not loaded.`); // spec 10, check 2: without it no place is known
+      issue(null, `The floor plan of this model could not be read: the model it refers to could not be loaded, or its language has no simulation mapping.`); // spec 10, check 2: without it no place is known
     } else {
       // Case B: the places and routes of the floor-plan model; nothing else of it is read.
       const planRoles = rolesOf(floorPlan.sceneType, floorPlan.mapping); // its metaclass uuid -> its spatial roles
       const planElements = new Map<string, ClassInstance>([...floorPlan.sceneInstance.class_instances.map((instance) => [instance.uuid, instance] as const), ...floorPlan.sceneInstance.relationclasses_instances.map((relation) => [relation.uuid, relation] as const)]); // boxes, bendpoints and lines of the floor plan
-      space.scale = scaleOf(floorPlan.sceneType, floorPlan.sceneInstance, floorPlan.sceneMapping); // its positions are the ones measured (D3)
+      result.scale = scaleOf(floorPlan.sceneType, floorPlan.sceneInstance, floorPlan.sceneMapping); // its positions are the ones measured (D3)
       for (const element of floorPlan.sceneInstance.class_instances) {
-        if (planRoles.get(element.uuid_class)?.place) space.places[element.uuid] = { id: element.uuid, label: nameOf(element), position: positionOf(element) } satisfies GraphPlace; // a place of the floor plan
+        if (planRoles.get(element.uuid_class)?.place) result.places[element.uuid] = { id: element.uuid, label: nameOf(element), position: positionOf(element) } satisfies GraphPlace; // a place of the floor plan
       }
       for (const relation of floorPlan.sceneInstance.relationclasses_instances) {
         if (!planRoles.get(relation.uuid_class)?.route) continue; // e.g. a random generator: no way to walk
-        space.routes[relation.uuid] = {
+        result.routes[relation.uuid] = {
           id: relation.uuid, // the line
           label: nameOf(relation), // its name
           from: relation.role_instance_from?.uuid_has_reference_class_instance ?? null, // one end
@@ -355,11 +364,11 @@ export function transformModel(
           length: lineLength(relation, planElements), // through its bendpoints
         } satisfies GraphRoute;
       }
-      for (const [nodeId, target] of Object.entries(space.locationOf)) {
-        if (space.places[target]) space.placeOf[nodeId] = target; // a Location that names no place of the floor plan gives no place; the validator reports it
+      for (const [nodeId, target] of Object.entries(result.locationOf)) {
+        if (result.places[target]) result.placeOf[nodeId] = target; // a Location that names no place of the floor plan gives no place; the validator reports it
       }
     }
-    graph.space = space; // the process part of the graph stays as it was
+    graph.space = result; // the process part of the graph stays as it was
   }
 
   return graph; // plain data from here on

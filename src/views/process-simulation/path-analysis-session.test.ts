@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   globalStateObject: { setState: vi.fn(), stateNames: ["SelectionMode (drag)", "ViewMode", "DrawingMode (insert)", "DrawingModeRelationClass (line)", "SimulationMode", "ProcessSimulationMode"] }, // for the stepper
 }));
 vi.mock("@/engine", () => ({ globalObject: mocks.globalObject, globalStateObject: mocks.globalStateObject }));
+vi.mock("./floor-plan-loader", () => ({ loadFloorPlan: async () => null })); // the test models have no floor plan; the loader's services need the 3D engine (floor-plan-loader.test.ts tests it)
 vi.mock("@/resources/process-simulation/mappings", async (importOriginal) => ({
   ...(await importOriginal<object>()), // resolveConcept stays real, the transformer needs it
   mappingFor: (sceneTypeName: string) => (sceneTypeName === "Test language" ? { Start: { concept: "Start" }, End: { concept: "End" }, Flow: { concept: "SequenceFlow" } } : null),
