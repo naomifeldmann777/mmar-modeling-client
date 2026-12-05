@@ -2,7 +2,8 @@
 //
 // Tests for PathAnalysisPanel: starting with the settings, the summary and the paths of test
 // model A, selecting a path (shown in the model and listed), sorting, an outdated result, the
-// validator's problems, and Export / Close. The store is the real one; the highlighting and the
+// validator's problems, Export / Close, and with space the transport figures and conflicts of a
+// printing model. The store is the real one; the highlighting and the
 // session are mocked, since they need the 3D engine or the open model (path-highlight and
 // path-analysis-session have their own tests). Ids are invented.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -88,7 +89,7 @@ describe("PathAnalysisPanel", () => {
     withResult();
     screen.getByText(/^Seed 3/); // in the summary, to repeat it; throws when it is missing
     screen.getByText("Paths (2)"); // throws when it is missing
-    expect(pathRows().map((row) => row.textContent)).toEqual([expect.stringMatching(/^1\d+\.\d\d %6 s6 s$/), expect.stringMatching(/^2\d+\.\d\d %65 s65 s$/)]); // ship path, then reorder path
+    expect(pathRows().map((row) => row.textContent)).toEqual([expect.stringMatching(/^1\d+\.\d\d %6 s6 s$/), expect.stringMatching(/^2\d+\.\d\d %00:01:0500:01:05$/)]); // ship path, then reorder path; a minute and more as hh:mm:ss
   });
 
   it("shows the most probable path at once, a clicked path instead, and none after a second click", () => {
@@ -141,7 +142,7 @@ describe("PathAnalysisPanel", () => {
     expect(screen.getByRole("img", { name: "Distribution of the cycle time over the finished runs" })).toBeTruthy();
     fireEvent.click(screen.getByText("Values as a table")); // the table view
     const valuesTable = screen.getByRole("columnheader", { name: "Time" }).closest("table")!; // the distribution's table, not the path table
-    expect(within(valuesTable).getAllByRole("row").map((row) => (row as HTMLTableRowElement).cells[0].textContent)).toEqual(["Time", "6 s", "65 s"]);
+    expect(within(valuesTable).getAllByRole("row").map((row) => (row as HTMLTableRowElement).cells[0].textContent)).toEqual(["Time", "6 s", "00:01:05"]);
 
     expect(screen.getByText(/^E ± \d+(\.\d+)? s$/)).toBeTruthy(); // 1000 runs: E with its confidence interval
 
@@ -150,7 +151,45 @@ describe("PathAnalysisPanel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cumulative" }));
     expect(screen.getByRole("img", { name: "Cumulative distribution of the cycle time over the finished runs" })).toBeTruthy();
-    expect(screen.getByText("90 % finish within 65 s")).toBeTruthy(); // one branch at a time, so CT = ET: about 80 % take 6 s, so 90 % are only done at 65 s
+    expect(screen.getByText("90 % finish within 65 s")).toBeTruthy(); // one branch at a time, so CT = ET: about 80 % take 6 s, so 90 % are only done at 65 s; the chart stays in seconds, as its axis
+  });
+
+  it("shows nothing of space for a model without it", () => {
+    withResult();
+    expect(screen.queryByText(/transport/i)).toBeNull();
+    expect(screen.queryByText(/Distance|Conflicts/)).toBeNull();
+  });
+
+  it("with space: shows the transport figures, the distance of each path, when each element ran, and the conflicts", () => {
+    // Start → AND-Split → print invoice (25 s) | wait at the desk (10 s) → print label (15 s) → AND-Join → End,
+    // in the floor plan "hall": the printer 5 m from the desk, walked at 1 m/s from the desk to the printer.
+    const nodes = [node("start", "Start", "Start"), node("split", "Split", "AND-Split"), node("invoice", "Print invoice", "Activity", 25), node("wait", "Wait", "Activity", 10), node("label", "Print label", "Activity", 15), node("join", "Join", "AND-Join"), node("end", "Done", "End")];
+    const flows = [flow("s0", "start", "split"), flow("s1", "split", "invoice"), flow("s2", "split", "wait"), flow("w", "wait", "label"), flow("i", "invoice", "join"), flow("l", "label", "join"), flow("e", "join", "end")];
+    const graph: SimulationGraph = { nodes: Object.fromEntries(nodes.map((n) => [n.id, n])), flows: Object.fromEntries(flows.map((f) => [f.id, f])), generators: {}, variables: {}, issues: [] };
+    for (const f of flows) {
+      graph.nodes[f.source!].outgoing.push(f.id);
+      graph.nodes[f.target!].incoming.push(f.id);
+    }
+    const place = (id: string, label: string, capacity = Infinity) => ({ id, label, position: { x: 0, y: 0, z: 0 }, capacity });
+    const at = { invoice: "printer", label: "printer", wait: "desk" }; // the Location of each task
+    graph.space = { floorPlan: "hall", scale: 1, places: { printer: place("printer", "Printer", 1), desk: place("desk", "Desk") }, routes: { r: { id: "r", label: "r", from: "printer", to: "desk", length: 5, speed: 1 } }, placeOf: at, locationOf: at, processSpeeds: [], processCapacities: [] }; // the Speed is on the route of the floor plan; one printer
+    store().open("scene-1");
+    store().showResult(graph, analysePaths(graph, { runs: 10, seed: 1 }));
+    render(<PathAnalysisPanel />);
+
+    screen.getByText("Expected CT without transport"); // throws when it is missing
+    expect(screen.getByText("Expected transport time").previousSibling?.textContent).toBe("5 s"); // from the desk to the printer
+    expect(screen.getByText("Expected distance").previousSibling?.textContent).toBe("5 m");
+    expect(pathRows().map((row) => row.textContent)).toEqual(["1100.00 %50 s30 s5 m"]); // ET, CT with transport, distance
+    screen.getByText(/^CT without transport 25 s · Transport 5 s · Distance 5 m$/); // the selected path
+    screen.getByText("· after 5 s walk from Desk · 15 s – 30 s"); // Print label: the way right before it, then when it ran
+    screen.getByText('Printer: Activity "Print invoice" and Activity "Print label", from 15 s to 25 s'); // in this path
+    screen.getByText("Conflicts (1)");
+    const conflicts = screen.getByRole("columnheader", { name: "Place: steps" }).closest("table")!;
+    expect(within(conflicts).getAllByRole("row")[1].textContent).toBe('Printer: Activity "Print invoice" and Activity "Print label"10100.00 %'); // in every run
+
+    fireEvent.click(screen.getByRole("button", { name: "Transport time" }));
+    screen.getByRole("img", { name: "Distribution of the transport time over the finished runs" });
   });
 
   it("shows the progress in a dialog while an analysis runs, offers Cancel, and takes no second Start", async () => {

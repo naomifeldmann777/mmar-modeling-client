@@ -19,8 +19,8 @@ import type { ValidationProblem } from "@/resources/process-simulation/validator
  * no computing. The analysis runs in the session; the store only holds what it returned.
  */
 
-/** What the path table is sorted by, descending as in BEE-UP. */
-export type PathSort = "probability" | "executionTime" | "cycleTime";
+/** What the path table is sorted by, descending as in BEE-UP; the distance only with space. */
+export type PathSort = "probability" | "executionTime" | "cycleTime" | "distance";
 
 interface PathAnalysisState {
   active: boolean; // the panel is open

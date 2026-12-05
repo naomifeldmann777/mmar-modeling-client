@@ -599,12 +599,13 @@ Decided with Naomi (28 Nov – 1 Dec 2026):
 - A model attribute "Floor plan" decides the case: empty (case A) the process model is its own
   floor plan, tasks are their own places, flows are the routes, there is no Location and no
   conflict; a reference to a model (case B) holds the places and routes, tasks refer to a place
-  by Location, distances are the shortest way over the drawn routes, conflicts are possible.
+  by Location, ways are the fastest over the drawn routes (step 10), conflicts are possible.
   Places and routes are read only from the floor-plan model, process concepts only from the
   process model. Her floor plan for case B is a second BPMN model. Cases A and B are built
   together (Plan3 section 8).
-- Speed is on the process flows in both cases (the floor plan says how far, the flow how fast);
-  empty or 0 = no transport (no time, no distance), the metamodel's default is 0. Scale is that
+- Speed is on the route (changed 1 Dec 2026, step 10; before, it was on the process flows): case
+  A on the process flows, which are the routes; case B on the lines of the floor plan. Empty or
+  0 = no transport along it (no time, no distance), the metamodel's default is 0. Scale is that
   of the floor-plan model; empty = 1. Lengths go centre to centre through the bendpoints, in 3D.
 - Only the path analysis measures space; the stepper builds its graph without space, so a
   mistake in the space never stops it.
@@ -631,9 +632,73 @@ Steps done:
    check 2 (an issue of the transformer). No check that every route has a length (decided with
    Naomi: it does not occur when modelling, even a copied model rewrites its line points); a
    point that names no element is skipped, a line with fewer than two points has length 0.
+   Check 33 (decided with Naomi, 1 Dec 2026, after the test models): in case B every executed
+   activity has a Location. Without one it was nowhere, and the token was carried past it in
+   the background: transport was counted that the cycle time did not show (e.g. 9 s, 18 m, CT
+   unchanged).
 5. `distances.ts`: `shortestDistances(routes, places)`, the shortest way in scene units from each
    place to every element the routes reach (Dijkstra, routes walked both ways, elements between
    places count as stops). For case B; scale and speed are applied by the caller.
+6. `path-analysis.ts`: transport in the runs, only with a space (`spaceOf`, once per analysis).
+   Every token has a second clock without transport (`base`); every run sums its transport time
+   and distance over all tokens; every trace entry keeps its window (`start`, `end`). Case A: a
+   token put on a route flow arrives length × Scale ÷ Speed later. Case B: a token leaving a
+   placed node carries the origin { place, time, Speed of the flow it leaves on }; nodes without a
+   place pass origins on, joins unite them (the same origin once); the next placed node starts at
+   the latest (time + shortest distance × Scale ÷ Speed), never before the process allows. Speed 0:
+   no time, no distance. New in runs, paths and result: cycle time without transport, transport
+   time, distance (expected values over the finished runs). Tested with Plan3's case A example
+   (CT 81 s, without transport 55 s, 52 m, 52 s) and the concept's case B example (ramp starts at
+   160 s).
+7. `path-analysis.ts`: conflicts. Two steps of different nodes at the same place whose windows
+   overlap (touching or taking no time is no overlap) are a `Conflict` { place, nodes, from, to }
+   of their run; each path keeps those of its first run; the result counts, per place and pair,
+   in how many runs it happened (`ConflictShare`, share of all runs, most frequent first).
+   Nobody waits: a conflict is reported, the times stay as they are. In case A every task is
+   its own place, so conflicts only come with a separate floor plan. Conflicts between
+   different cases (orders) are out of scope.
+8. `path-report.ts`: `TimeQuantity` adds cycle time without transport and transport time
+   (`QUANTITY_NAMES`); `formatDuration` (Plan3 D8: "52.44 s" below a minute, "00:01:21" from a
+   minute on, "1:01:01:01" from a day on); `PathLine` carries the window; `describeConflict`;
+   `showsSpace(graph)`: there is a space and something is carried (a Speed above 0) or a
+   separate floor plan. Only then does the CSV add the expected values, the spread of the two
+   new times, the path and run columns (CT without transport, transport time, distance; paths
+   also their conflicts) and the table of conflicts. The CSV stays in plain seconds.
+9. `PathAnalysisPanel.tsx`, with `showsSpace`: a second summary row (expected CT without
+   transport, transport time, distance), the two new times in the distribution, a sortable
+   Distance column (`PathSort` "distance"), each element's window and the path's conflicts in
+   the path details; with a separate floor plan a "Conflicts" section, open when there are any.
+   Every time in the panel is written by `formatDuration`; the charts keep their axes and the
+   90 % label in seconds. A model whose Speeds are all 0 or empty looks as before.
+10. Speed on the route (decided with Naomi, 1 Dec 2026, after testing her building model: Speeds
+   set on process flows that do not leave a task silently gave 0 s, and after a join every
+   branch walked, although only one token goes on). `GraphRoute.speed` replaces
+   `GraphSpace.speedOf`; case B reads the Speed of the floor plan's lines, and lists process
+   flows with a Speed in `processSpeeds` for the new check 34 ("set it on the floor plan").
+   `distances.ts`: `fastestWays(routes, scale, places)` replaces `shortestDistances`, by time
+   (each route at its own Speed; of equally fast ways the shorter), with metres; `alongRoute`
+   gives one route's way, also for case A. `path-analysis.ts`: an origin is { place, time }; where
+   tokens meet, only the origin that left last is kept: the case goes on from where the work was
+   done last, one way after a join (of origins that left at the same time, the one that arrives
+   first). Check 29 judges the routes' Speeds (a floor plan's line by its name).
+11. Capacity of a place (decided with Naomi, 5 Dec 2026: in a building many people work at once,
+   so not every overlap is a conflict). New data concept Capacity, BPMN "Capacity 2.0" on
+   "Task 2.0", read only from the places of a floor plan (`GraphPlace.capacity`): empty =
+   Infinity (no limit), a whole number of 1 or more, other text null (check 35). A Capacity on a
+   process task in case B is listed in `processCapacities` (check 36, like check 34). In case A
+   no place is shared, so none is read. `conflictsOf` now cuts the time at every start and end
+   of a step at a place and reports each stretch with more steps there than the Capacity, with
+   all those steps (`Conflict.nodes` is a list; consecutive stretches with the same steps are
+   one conflict). Capacity 1 gives the conflicts of before, now as groups when three overlap.
+   Until "Capacity 2.0" exists in the metamodel, check 2 refuses BPMN models.
+12. The way before a step in the path details (decided with Naomi, 5 Dec 2026, after her demo
+   showed that a far shelf made "Kommissionieren" the bottleneck although it ended first, which
+   the windows alone did not show). `TraceEntry.walk` { time, from }: the same rule in both
+   cases, shown at the step where the way ends: case A the flow into it (at a join the flow of
+   the token it waited for, so the join names the bottleneck), case B the way from the place
+   where the work was done last. A token's stamp keeps the node that placed it and its walk.
+   `PathLine.walk` names `from` as the user reads it; the panel writes "after 46 s walk from
+   Activity "Kommissionieren"" before the window, only where a way took time.
 - Elements drawn before an attribute was added to the metamodel have no instance of it: the
   attribute window does not show it; the transformer reads it as empty.
 

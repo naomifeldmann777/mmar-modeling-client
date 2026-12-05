@@ -793,7 +793,7 @@ describe("validateGraph: continuous distributions (Phase 13)", () => {
 });
 
 // ---------------------------------------------------------------------------------
-// Space (checks 28 to 32, Plan3 step 4)
+// Space (checks 28 to 34, Plan3 step 4)
 // ---------------------------------------------------------------------------------
 
 describe("validateGraph: space", () => {
@@ -803,15 +803,15 @@ describe("validateGraph: space", () => {
       nodes: [node("start", "Start"), node("a", "Activity"), node("b", "Activity"), node("end", "End")],
       flows: [flow("f1", "start", "a"), flow("f2", "a", "b"), flow("f3", "b", "end")],
     });
-    g.space = { floorPlan: null, scale: 1, places: {}, routes: {}, placeOf: {}, locationOf: {}, speedOf: { f1: 0, f2: 1, f3: 0 }, ...space };
+    g.space = { floorPlan: null, scale: 1, places: {}, routes: {}, placeOf: {}, locationOf: {}, processSpeeds: [], processCapacities: [], ...space };
     return g;
   };
-  const place = (id: string) => ({ id, label: id, position: { x: 0, y: 0, z: 0 } }); // where it is does not matter for the checks
-  const route = (id: string, from: string, to: string, length = 10) => ({ id, label: id, from, to, length });
+  const place = (id: string, capacity: number | null = Infinity) => ({ id, label: id, position: { x: 0, y: 0, z: 0 }, capacity }); // where it is does not matter for the checks
+  const route = (id: string, from: string, to: string, speed: number | null = 1) => ({ id, label: id, from, to, length: 10, speed }); // how long does not matter for the checks
 
   /** Case A: the tasks are their own places, the flows the routes. */
   const caseA = (space: Partial<NonNullable<SimulationGraph["space"]>> = {}) =>
-    withSpace({ places: { a: place("a"), b: place("b") }, placeOf: { a: "a", b: "b" }, routes: { f1: route("f1", "start", "a"), f2: route("f2", "a", "b"), f3: route("f3", "b", "end") }, ...space });
+    withSpace({ places: { a: place("a"), b: place("b") }, placeOf: { a: "a", b: "b" }, routes: { f1: route("f1", "start", "a", 0), f2: route("f2", "a", "b"), f3: route("f3", "b", "end", 0) }, ...space });
   /** Case B: a in the warehouse, b at the printer, both in the floor plan "hall". */
   const caseB = (space: Partial<NonNullable<SimulationGraph["space"]>> = {}) =>
     withSpace({ floorPlan: "hall", places: { warehouse: place("warehouse"), printer: place("printer"), office: place("office") }, routes: { r1: route("r1", "warehouse", "junction"), r2: route("r2", "junction", "printer") }, locationOf: { a: "warehouse", b: "printer" }, placeOf: { a: "warehouse", b: "printer" }, ...space });
@@ -819,8 +819,8 @@ describe("validateGraph: space", () => {
   it("lets a sound model of either case pass, and a graph without space is not checked for it", () => {
     expect(validateGraph(caseA())).toEqual([]);
     expect(validateGraph(caseB())).toEqual([]); // warehouse and printer are connected through the junction, which is no place
-    expect(validateGraph(withSpace({ scale: null, speedOf: { f1: null } }))).not.toEqual([]); // the same mistakes …
-    const withoutSpace = withSpace({ scale: null, speedOf: { f1: null } });
+    expect(validateGraph(withSpace({ scale: null, routes: { f1: route("f1", "start", "a", null) } }))).not.toEqual([]); // the same mistakes …
+    const withoutSpace = withSpace({ scale: null, routes: { f1: route("f1", "start", "a", null) } });
     delete withoutSpace.space; // as the stepper builds it
     expect(validateGraph(withoutSpace)).toEqual([]); // … do not matter without space
   });
@@ -830,9 +830,11 @@ describe("validateGraph: space", () => {
     expect(checks(validateGraph(caseA({ scale: 0 })))).toEqual([28]);
   });
 
-  it("29: every Speed is a number of 0 or more", () => {
-    const problems = validateGraph(caseA({ speedOf: { f1: 0, f2: null, f3: -1 } }));
+  it("29: every route's Speed is a number of 0 or more, a flow in case A, a line of the floor plan in case B", () => {
+    const problems = validateGraph(caseA({ routes: { f1: route("f1", "start", "a", 0), f2: route("f2", "a", "b", null), f3: route("f3", "b", "end", -1) } }));
     expect(problems.map((p) => [p.check, p.elementId])).toEqual([[29, "f2"], [29, "f3"]]); // 0 is fine: no transport
+    const inPlan = validateGraph(caseB({ routes: { r1: route("r1", "warehouse", "junction", -2), r2: route("r2", "junction", "printer") } }));
+    expect(inPlan.map((p) => [p.check, p.elementId, p.message])).toEqual([[29, null, 'The route "r1" of the floor plan has a Speed that is not a number of 0 or more metres per second (empty or 0: no transport).']]); // no element of this model to show
   });
 
   it("30: no Location when the model is its own floor plan", () => {
@@ -848,5 +850,26 @@ describe("validateGraph: space", () => {
   it("32: the places the process uses are connected by routes", () => {
     const problems = validateGraph(caseB({ locationOf: { a: "warehouse", b: "office" }, placeOf: { a: "warehouse", b: "office" } })); // no route leads to the office
     expect(problems.map((p) => p.message)).toEqual(['The places "warehouse" and "office" are not connected by routes of the floor plan. Draw a route between them, or between places that lead from one to the other.']);
+  });
+
+  it("33: in case B every activity has a Location, in case A none needs one", () => {
+    const problems = validateGraph(caseB({ locationOf: { a: "warehouse" }, placeOf: { a: "warehouse" } })); // b says nowhere where it happens
+    expect(problems.map((p) => [p.check, p.message])).toEqual([[33, 'Activity "b" has no Location, but the model has a floor plan, so every activity must say where it happens. Set its Location to a place of the floor plan.']]);
+    expect(validateGraph(caseA())).toEqual([]); // there every task is where it is drawn
+  });
+
+  it("35: every place's Capacity is empty or a whole number of 1 or more", () => {
+    const problems = validateGraph(caseB({ places: { warehouse: place("warehouse", 3), printer: place("printer", null), office: place("office") } })); // the transformer reads "0" or "two" as null
+    expect(problems.map((p) => [p.check, p.elementId, p.message])).toEqual([[35, null, 'The place "printer" of the floor plan has a Capacity that is not a whole number of 1 or more (empty: no limit).']]);
+  });
+
+  it("36: in case B no process node has a Capacity, the places of the floor plan carry it", () => {
+    const problems = validateGraph(caseB({ processCapacities: ["b"] })); // the transformer lists the nodes with a Capacity
+    expect(problems.map((p) => [p.check, p.elementId, p.message])).toEqual([[36, "b", 'Activity "b" has a Capacity, but the model has a floor plan, so the Capacity belongs to its place there. Set it on that place, and clear it here.']]);
+  });
+
+  it("34: in case B no process flow has a Speed, the routes of the floor plan carry it", () => {
+    const problems = validateGraph(caseB({ processSpeeds: ["f2"] })); // the transformer lists the flows with a Speed
+    expect(problems.map((p) => [p.check, p.elementId, p.message])).toEqual([[34, "f2", 'The sequence flow "f2" (a → b) has a Speed, but the model has a floor plan, so the Speed belongs to the routes of the floor plan. Set it there, and clear it here.']]);
   });
 });

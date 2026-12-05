@@ -21,7 +21,7 @@
  */
 import { describeDistribution, type Drawable } from "./distributions"; // a continuous draw is shown as its distribution
 import type { ConditionRow, SimulationGraph } from "./graph"; // node and flow names, conditions
-import type { PathAnalysisResult, TraceEntry } from "./path-analysis"; // what is written out
+import type { Conflict, PathAnalysisResult, TraceEntry } from "./path-analysis"; // what is written out
 import { WAITING_CONCEPTS, type NodeConcept } from "./vocabulary"; // joins close the branches of a split
 
 /** The result of an analysis that ran. */
@@ -32,6 +32,9 @@ export interface PathLine {
   depth: number; // how deep inside parallel or inclusive branches: 0 outside any
   branchStart: boolean; // the first node of a branch, marked "*" in the list
   text: string; // e.g. Decision "lager?" → lager == nein
+  start: number; // seconds: when the node began in this run, transport included
+  end: number; // and when it ended
+  walk?: { time: number; from: string }; // the way walked right before it, `from` as the user reads it: Activity "Kommissionieren" (case A) or Prüfstand (case B)
 }
 
 const SPLITS: readonly NodeConcept[] = ["AND-Split", "OR-Split", "ForkActivity"]; // open branches that a join closes
@@ -69,7 +72,8 @@ export function pathLines(graph: SimulationGraph, trace: readonly TraceEntry[]):
     const concept = graph.nodes[entry.node].concept; // what the node is
     if ((WAITING_CONCEPTS as readonly NodeConcept[]).includes(concept) && open.length > 0) open.pop(); // a join closes the innermost split; it is written outside its branches
     const branchStart = open.length > 0 && entry.consumes.some((flowId) => open[open.length - 1].has(flowId)); // it takes a token the split put there
-    const line = { depth: open.length, branchStart, text: describeEntry(graph, entry) }; // at the depth of the branches it belongs to
+    const walk = entry.walk && { time: entry.walk.time, from: graph.nodes[entry.walk.from] ? describeNode(graph, entry.walk.from) : (graph.space?.places[entry.walk.from]?.label ?? "?") }; // a node in case A, a place in case B
+    const line = { depth: open.length, branchStart, text: describeEntry(graph, entry), start: entry.start, end: entry.end, ...(walk ? { walk } : {}) }; // at the depth of the branches it belongs to, with its window and the way before it
     if (SPLITS.includes(concept)) open.push(new Set(entry.produces)); // its branches follow, one level deeper
     return line;
   });
@@ -113,8 +117,52 @@ export function conditionText(rows: readonly ConditionRow[]): string {
 // The distribution of a time over the runs
 // ---------------------------------------------------------------------------------
 
-/** The times whose distribution can be shown; transport time and distance may follow. */
-export type TimeQuantity = "executionTime" | "cycleTime";
+/** The times whose distribution can be shown; the last two only matter with space (Plan3 D7). */
+export type TimeQuantity = "executionTime" | "cycleTime" | "cycleTimeWithoutTransport" | "transportTime";
+
+/** Each time as the user reads it, e.g. in "Distribution of the transport time". */
+export const QUANTITY_NAMES: Readonly<Record<TimeQuantity, string>> = {
+  executionTime: "execution time",
+  cycleTime: "cycle time",
+  cycleTimeWithoutTransport: "cycle time without transport",
+  transportTime: "transport time",
+};
+
+/**
+ * Whether the results of `graph` are spatial: it has a space in which something is carried (a
+ * Speed above 0, or a separate floor plan). A BPMN model whose flows all have Speed 0 is
+ * analysed with space but shows no spatial figures: it looks as it did before.
+ */
+export function showsSpace(graph: SimulationGraph): boolean {
+  const space = graph.space; // only the path analysis reads it
+  return !!space && (space.floorPlan !== null || Object.values(space.routes).some((route) => (route.speed ?? 0) > 0)); // a floor plan also brings conflicts
+}
+
+/**
+ * A time as the user reads it (Plan3 D8): below a minute in seconds with up to two decimals,
+ * from a minute on as hh:mm:ss, from a day on as d:hh:mm:ss, rounded to whole seconds; "–" for none.
+ * Examples: 52.437 → "52.44 s", 81 → "00:01:21", 90061 → "1:01:01:01".
+ */
+export function formatDuration(seconds: number | null): string {
+  if (seconds === null) return "–"; // e.g. no run finished
+  if (Math.abs(seconds) < 60) return `${Math.round(seconds * 100) / 100} s`; // short times keep their decimals, e.g. σ
+  const whole = Math.round(seconds); // whole seconds from here on
+  const two = (part: number) => String(part).padStart(2, "0"); // 1 -> "01"
+  const days = Math.floor(whole / 86400); // a day has 86 400 s
+  const clock = `${two(Math.floor((whole % 86400) / 3600))}:${two(Math.floor((whole % 3600) / 60))}:${two(whole % 60)}`; // hh:mm:ss
+  return days > 0 ? `${days}:${clock}` : clock;
+}
+
+/**
+ * A conflict as the user reads it, e.g. `printer: Activity "Rechnung drucken" and Activity
+ * "Etikett drucken", from 12 s to 25 s`; three steps as `A, B and C`.
+ */
+export function describeConflict(graph: SimulationGraph, conflict: Pick<Conflict, "place" | "nodes"> & Partial<Pick<Conflict, "from" | "to">>): string {
+  const place = graph.space?.places[conflict.place]?.label ?? "?"; // the place by its name
+  const when = conflict.from === undefined || conflict.to === undefined ? "" : `, from ${formatDuration(conflict.from)} to ${formatDuration(conflict.to)}`; // the overlap, when it is about one run
+  const steps = conflict.nodes.map((nodeId) => describeNode(graph, nodeId)); // e.g. Activity "Rechnung drucken"
+  return `${place}: ${steps.slice(0, -1).join(", ")} and ${steps.at(-1)}${when}`; // A and B; A, B and C
+}
 
 export const MAX_SINGLE_VALUES = 30; // up to this many different values, each one is shown on its own; more are grouped into classes
 export const CLASS_COUNT = 20; // the number of classes of equal width when they are grouped
@@ -267,27 +315,38 @@ export function groupIntoClasses(values: DistributionEntry[]): DistributionEntry
  * the other, separated by an empty line: summary, paths, executions per node, runs.
  */
 export function pathAnalysisCsv(graph: SimulationGraph, result: CompletedAnalysis, modelName: string): string {
+  const spatial = showsSpace(graph); // the spatial columns and tables only when something is carried
   const rows: (string | number | null)[][] = []; // every line of the file, as its fields
   rows.push(["Path analysis", modelName]); // what was analysed
   rows.push(["Runs", result.runs], ["Seed", result.seed]); // how, so it can be repeated
   rows.push(["Expected execution time (s)", round(result.expectedExecutionTime)], ["Expected cycle time (s)", round(result.expectedCycleTime)]); // spec 9.1
-  for (const [quantity, name] of [["executionTime", "execution time"], ["cycleTime", "cycle time"]] as const) {
+  if (spatial) rows.push(["Expected cycle time without transport (s)", round(result.expectedCycleTimeWithoutTransport)], ["Expected transport time (s)", round(result.expectedTransportTime)], ["Expected distance (m)", round(result.expectedDistance)]); // Plan3 step 8
+  const quantities: TimeQuantity[] = spatial ? ["executionTime", "cycleTime", "cycleTimeWithoutTransport", "transportTime"] : ["executionTime", "cycleTime"]; // the times whose spread is written out
+  for (const quantity of quantities) {
+    const name = QUANTITY_NAMES[quantity]; // e.g. "transport time"
     const distribution = timeDistribution(result, quantity); // null when no run finished: the rows are left out
     if (distribution) rows.push([`95 % confidence interval of the expected ${name} (± s)`, round(distribution.halfWidth95)], [`Standard deviation of the ${name} (s)`, round(distribution.standardDeviation)], [`Minimum ${name} (s)`, distribution.minimum], [`Maximum ${name} (s)`, distribution.maximum], [`90 % quantile of the ${name} (s)`, distribution.quantile90]); // how sure the expected time is, and how the times spread around it
   }
   rows.push(["Aborted runs", result.aborted], ["Runs without a further step", result.noStep]); // runs that formed no path
   rows.push([]); // an empty line between the tables
 
-  rows.push(["Path", "Probability (%)", "Runs", "Execution time (s)", "Cycle time (s)", "Elements"]); // one line per path
-  result.paths.forEach((path, index) => rows.push([index + 1, round(path.probability * 100), path.count, path.executionTime, path.cycleTime, path.trace.map((entry) => describeEntry(graph, entry)).join(" > ")]));
+  const spatialHeads = spatial ? ["Cycle time without transport (s)", "Transport time (s)", "Distance (m)"] : []; // the spatial columns of the path and run tables
+  rows.push(["Path", "Probability (%)", "Runs", "Execution time (s)", "Cycle time (s)", ...spatialHeads, ...(spatial ? ["Conflicts"] : []), "Elements"]); // one line per path
+  result.paths.forEach((path, index) => rows.push([index + 1, round(path.probability * 100), path.count, path.executionTime, round(path.cycleTime), ...(spatial ? [round(path.cycleTimeWithoutTransport), round(path.transportTime), round(path.distance), path.conflicts.map((conflict) => describeConflict(graph, conflict)).join(" | ")] : []), path.trace.map((entry) => describeEntry(graph, entry)).join(" > ")]));
   rows.push([]);
+
+  if (spatial) {
+    rows.push(["Conflict", "Runs", "Share (%)"]); // concept 6.5: how often each pair collides at a place
+    for (const conflict of result.conflicts) rows.push([describeConflict(graph, conflict), conflict.runs, round(conflict.share * 100)]);
+    rows.push([]);
+  }
 
   rows.push(["Node", "Executions", "Mean per run"]); // spec 9: the executions per node
   for (const [nodeId, count] of Object.entries(result.nodeExecutions)) rows.push([describeNode(graph, nodeId), count, round(count / result.runs)]);
   rows.push([]);
 
-  rows.push(["Run", "Outcome", "Path", "Execution time (s)", "Cycle time (s)"]); // spec 9: every run is kept
-  result.allRuns.forEach((run, index) => rows.push([index + 1, OUTCOMES[run.outcome], run.path === null ? null : run.path + 1, run.executionTime, run.cycleTime]));
+  rows.push(["Run", "Outcome", "Path", "Execution time (s)", "Cycle time (s)", ...spatialHeads]); // spec 9: every run is kept
+  result.allRuns.forEach((run, index) => rows.push([index + 1, OUTCOMES[run.outcome], run.path === null ? null : run.path + 1, run.executionTime, round(run.cycleTime), ...(spatial ? [round(run.cycleTimeWithoutTransport), round(run.transportTime), round(run.distance)] : [])]));
 
   return rows.map((fields) => fields.map(csvField).join(";")).join("\r\n") + "\r\n"; // Windows line ends, which Excel reads everywhere
 }

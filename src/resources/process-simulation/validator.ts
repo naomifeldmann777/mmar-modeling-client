@@ -68,12 +68,22 @@
  * Added for the spatial simulation (Plan3, step 4), only when the graph has a space, which
  * only the path analysis asks for; so a mistake in the space never stops the stepper:
  * - Check 28: the Scale of the floor plan is a positive number.
- * - Check 29: every Speed is a number of 0 or more (empty and 0: no transport).
+ * - Check 29: every route's Speed is a number of 0 or more (empty and 0: no transport). The
+ *   Speed belongs to the route: case A a flow of the process, case B a line of the floor plan.
  * - Check 30: no task has a Location when the model is its own floor plan (case A): there it
  *   is where it is drawn, so a Location there most likely means "Floor plan" was not set.
  * - Check 31: in case B every Location refers to a place of the floor plan.
  * - Check 32: in case B the places the process uses are connected by routes, so a way between
  *   any two of them exists (no silent straight line through a wall).
+ * - Check 33: in case B every executed activity has a Location (decided with Naomi, 1 Dec 2026).
+ *   Without one it would be nowhere: the token would be carried past it in the background, and
+ *   transport would be counted that the cycle time never shows.
+ * - Check 34: in case B no process flow has a Speed (decided with Naomi, 1 Dec 2026): there the
+ *   routes of the floor plan carry it, so a Speed on a process flow would silently do nothing.
+ * - Check 35: in case B every place's Capacity is empty (no limit) or a whole number of 1 or
+ *   more (added with Naomi, 5 Dec 2026).
+ * - Check 36: in case B no process node has a Capacity: the places of the floor plan carry it,
+ *   so one on a task of the process would silently do nothing.
  * A floor plan that could not be loaded is an issue of the transformer (check 2).
  *
  * Added to check 9 in Phase 6 (and to the specification text): Start, Activity, AND-Join,
@@ -88,7 +98,7 @@ import { colourSet, type ColourSet } from "./distributions"; // the values a var
 import type { ConditionRow, Distribution, GraphFlow, GraphGenerator, GraphNode, GraphVariable, SimulationGraph } from "./graph";
 import { parseDecimal, writeDecimal } from "./numbers"; // checks 12 and 19 read numbers the same way as the run; test values are written so conditions read them
 import { branchEnds, OR_PAIR, PARALLEL_PAIR } from "./pairs"; // check 24 uses the same branch ends as the firing rule
-import { DISTRIBUTION_TYPES, WAITING_CONCEPTS, type NodeConcept } from "./vocabulary"; // check 14 names the supported types
+import { DATA_CONCEPT_OWNERS, DISTRIBUTION_TYPES, WAITING_CONCEPTS, type NodeConcept } from "./vocabulary"; // check 14 names the supported types; check 33 the concepts that have a Location
 
 /** One problem found by the validator. */
 export interface ValidationProblem {
@@ -1084,9 +1094,12 @@ function checkSpace({ graph, nodes, report, describeFlow }: Context) {
   // Check 28: the Scale is a positive number.
   if (space.scale === null || space.scale <= 0) report(28, null, "The Scale of the floor plan is not a positive number of metres per unit (empty means 1).");
 
-  // Check 29: every Speed is a number of 0 or more.
-  for (const [flowId, speed] of Object.entries(space.speedOf)) {
-    if (speed === null || speed < 0) report(29, flowId, `The ${describeFlow(graph.flows[flowId])} has a Speed that is not a number of 0 or more metres per second (empty or 0: no transport).`);
+  // Check 29: every route's Speed is a number of 0 or more. In case A a route is a flow of the
+  // process, named as such; in case B a line of the floor plan, named by its name.
+  for (const route of Object.values(space.routes)) {
+    if (route.speed !== null && route.speed >= 0) continue; // fine, 0 included: no transport along it
+    const which = space.floorPlan === null ? `The ${describeFlow(graph.flows[route.id])}` : `The route "${route.label}" of the floor plan`; // where to correct it
+    report(29, space.floorPlan === null ? route.id : null, `${which} has a Speed that is not a number of 0 or more metres per second (empty or 0: no transport).`); // a line of the floor plan is no element of this model
   }
 
   // Check 30: case A has no Location.
@@ -1120,5 +1133,28 @@ function checkSpace({ graph, nodes, report, describeFlow }: Context) {
   const used = [...new Set(nodes.map((node) => space.placeOf[node.id]).filter((place): place is string => !!place))]; // the places the process uses, each once
   for (const place of used.slice(1)) {
     if (find(place) !== find(used[0])) report(32, null, `The places "${placeName(used[0])}" and "${placeName(place)}" are not connected by routes of the floor plan. Draw a route between them, or between places that lead from one to the other.`);
+  }
+
+  // Check 33: every executed activity has a Location. Example: "Einlagern" without one would be
+  // nowhere, and the goods would travel from the ramp to the office while it runs.
+  const located: readonly NodeConcept[] = DATA_CONCEPT_OWNERS.Location; // Activity, ForkActivity, SynchronizedActivity
+  for (const node of nodes) {
+    if (located.includes(node.concept) && !space.locationOf[node.id]) report(33, node.id, `${node.concept} "${node.label}" has no Location, but the model has a floor plan, so every activity must say where it happens. Set its Location to a place of the floor plan.`);
+  }
+
+  // Check 34: no process flow has a Speed; the routes of the floor plan carry it.
+  for (const flowId of space.processSpeeds) {
+    report(34, flowId, `The ${describeFlow(graph.flows[flowId])} has a Speed, but the model has a floor plan, so the Speed belongs to the routes of the floor plan. Set it there, and clear it here.`);
+  }
+
+  // Check 35: every place's Capacity is empty or a whole number of 1 or more. A place is no
+  // element of this model, so it is named, not marked.
+  for (const place of Object.values(space.places)) {
+    if (place.capacity === null) report(35, null, `The place "${place.label}" of the floor plan has a Capacity that is not a whole number of 1 or more (empty: no limit).`);
+  }
+
+  // Check 36: no process node has a Capacity; the places of the floor plan carry it.
+  for (const nodeId of space.processCapacities) {
+    report(36, nodeId, `${graph.nodes[nodeId].concept} "${graph.nodes[nodeId].label}" has a Capacity, but the model has a floor plan, so the Capacity belongs to its place there. Set it on that place, and clear it here.`);
   }
 }

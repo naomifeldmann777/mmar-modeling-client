@@ -15,9 +15,9 @@
  * copied verbatim, with ExecutionTime added to 2.2 for the path analysis (spec 9.1);
  * section 5.3 (waiting depends on the concept alone); section 7
  * (nodes, sequence flows, variables and random generators play three different roles).
- * The spatial concepts (the data Speed and Location, the scene data Scale and FloorPlan, and
- * the roles Place and Route) come from "Spatial Process Simulation in MMAR", section 3
- * (Plan3, step 1).
+ * The spatial concepts (the data Speed, Location and Capacity, the scene data Scale and
+ * FloorPlan, and the roles Place and Route) come from "Spatial Process Simulation in MMAR",
+ * section 3 (Plan3, step 1); Capacity was added with Naomi on 5 Dec 2026.
  */
 
 // ---------------------------------------------------------------------------------
@@ -120,8 +120,9 @@ export const DATA_CONCEPTS = [
   "Maximum", // Uniform
   "VariableName", // stored as a key in the mapping file, so the spelling must match the spec
   "ExecutionTime", // added for the path analysis (spec 9.1): how long executing a node takes
-  "Speed", // spatial simulation: how fast a token is carried along a sequence flow
+  "Speed", // spatial simulation: how fast one moves along a route
   "Location", // spatial simulation, case B: the reference to the Place where an element happens
+  "Capacity", // spatial simulation, case B: how many steps may happen at a Place at the same time
 ] as const; // `as const` keeps each entry as its own literal type
 
 /** One of the data concepts above. */
@@ -141,8 +142,9 @@ export const DATA_CONCEPT_OWNERS = {
   Maximum: ["RandomGenerator"], // likewise
   VariableName: ["Variable"], // the name conditions use to refer to the variable
   ExecutionTime: ["Activity", "ForkActivity", "SynchronizedActivity"], // the executed activities take time; routing concepts, Start and End take none (spec 2.2)
-  Speed: ["SequenceFlow"], // a token is carried along a flow; the flow says how (walking, forklift, …)
+  Speed: ["SequenceFlow"], // the Speed belongs to the route, a flow that plays Route: case A a flow of the process, case B a line of the floor plan (decided with Naomi, 1 Dec 2026)
   Location: ["Activity", "ForkActivity", "SynchronizedActivity"], // the executed activities happen somewhere; routing concepts, Start and End do no work at a place
+  Capacity: ["Activity", "ForkActivity", "SynchronizedActivity"], // read from the element that plays Place in a floor plan, in BPMN a task; on a task of the process it does nothing (check 36)
 } as const satisfies Readonly<Record<DataConcept, readonly ElementConcept[]>>; // owners per data concept, and each owner a real concept
 
 /** The meaning of each data concept, word for word from spec 2.2. */
@@ -157,8 +159,9 @@ export const DATA_CONCEPT_MEANINGS: Readonly<Record<DataConcept, string>> = {
   Maximum: "The largest value of a Uniform distribution.", // as added to spec 2.2
   VariableName: "The name by which the conditions refer to this variable.", // shown when choosing the name attribute
   ExecutionTime: "The time, in whole seconds, that executing this element takes.", // as added to spec 2.2
-  Speed: "Metres per second at which a token is carried along this flow; empty or 0: no transport on this flow, e.g. information sent by e-mail.", // spatial concept, section 3; empty and 0 decided with Naomi (Plan3 D2): the metamodel's default is 0
+  Speed: "Metres per second at which one moves along this route (a corridor walked, a yard crossed by forklift); empty or 0: nothing is carried along it. Case A: a flow of the process model; case B: a line of the floor plan.", // spatial concept, section 3; empty and 0 decided with Naomi (Plan3 D2): the metamodel's default is 0
   Location: "In a separate floor plan (case B): the Place where this element happens, a reference to an element of the floor-plan model. Not used in case A, where an element is where it is drawn.", // spatial concept, section 3
+  Capacity: "In a floor plan (case B): how many steps may happen at this place at the same time; more are reported as a conflict. Empty: no limit, e.g. a building where many people work at once; 1: one at a time, e.g. a printer.", // spatial concept, added with Naomi on 5 Dec 2026
 };
 
 // ---------------------------------------------------------------------------------

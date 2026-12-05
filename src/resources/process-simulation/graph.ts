@@ -38,7 +38,9 @@ export interface SimulationGraph {
 }
 
 /**
- * The space of a model: its places, how far apart they are, and how fast tokens are carried.
+ * The space of a model: its places, and the routes between them with their length and Speed.
+ * The Speed belongs to the route (decided with Naomi, 1 Dec 2026): how fast one moves along
+ * this way, e.g. a corridor walked at 1.4 m/s or a yard crossed by forklift at 3 m/s.
  * Kept apart from nodes and flows, so the process part of the graph is the same with or
  * without space.
  *
@@ -47,11 +49,13 @@ export interface SimulationGraph {
  *   place, at its drawn position; every flow whose class plays Route is a route, with its drawn
  *   length. A token walks along exactly the flows it takes, looked up by the flow's uuid.
  * - another model (case B): the places and routes of that model; a node's place is the one
- *   its Location refers to. The routes form a network: between two places the shortest way.
+ *   its Location refers to. The routes form a network: between two places the fastest way.
+ *   The process's own flows carry no Speed then; one that has one is listed in processSpeeds,
+ *   so the validator can say where it belongs.
  *
  * Examples:
- *   case A   placeOf { lager: "lager" }       routes { f1: { from: "check", to: "lager", length: 7 } }
- *   case B   placeOf { lager: "warehouse" }   routes { r1: { from: "warehouse", to: "ramp", length: 40 } }
+ *   case A   placeOf { lager: "lager" }       routes { f1: { from: "check", to: "lager", length: 7, speed: 1.4 } }
+ *   case B   placeOf { lager: "warehouse" }   routes { r1: { from: "warehouse", to: "ramp", length: 40, speed: 3 } }
  *
  * `locationOf` is what the model says, `placeOf` what the analysis uses: a Location that
  * names no place of the floor plan stays in locationOf, so the validator can report it, but
@@ -64,7 +68,8 @@ export interface GraphSpace {
   routes: Record<string, GraphRoute>; // the Routes of the floor-plan model, by uuid: case A the process flows, case B the lines of the floor plan
   placeOf: Record<string, string>; // node uuid -> uuid of its Place, the one the analysis uses; a node without a place is absent
   locationOf: Record<string, string>; // node uuid -> uuid its Location refers to, as given, also a wrong one, so the validator can report it
-  speedOf: Record<string, number | null>; // process flow uuid -> metres per second; 0 when empty or 0 (no transport); null when not a number
+  processSpeeds: string[]; // case B: uuids of the process flows that have a Speed other than empty or 0; it belongs on the floor plan's routes (check 34). [] in case A
+  processCapacities: string[]; // case B: uuids of the process nodes that have a Capacity; it belongs on the floor plan's places (check 36). [] in case A
 }
 
 /** A place: an element with a real position. */
@@ -72,6 +77,7 @@ export interface GraphPlace {
   id: string; // uuid of the element
   label: string; // its name, for messages and conflicts
   position: { x: number; y: number; z: number }; // its drawn position, in scene units of its model
+  capacity: number | null; // how many steps may be here at the same time: Infinity when empty (no limit, and always in case A, where no two tasks share a place); null when not a whole number of 1 or more (check 35)
 }
 
 /** A route: a drawn line between places, walkable both ways (case A a process flow, case B a line of the floor plan). */
@@ -81,6 +87,7 @@ export interface GraphRoute {
   from: string | null; // uuid of one end; null when that end is no element
   to: string | null; // uuid of the other end
   length: number; // drawn length in scene units, through its bendpoints
+  speed: number | null; // metres per second along it; 0 when empty or 0 (it takes no time and counts no distance); null when not a number (check 29)
 }
 
 /** An element mapped to a node concept: Activity, Start, Decision, AND-Join, … */

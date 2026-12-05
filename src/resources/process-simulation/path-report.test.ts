@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import type { ConditionRow, GraphFlow, GraphGenerator, GraphNode, SimulationGraph } from "./graph";
 import { analysePaths } from "./path-analysis";
-import { CLASS_COUNT, convergence, formatShare, groupIntoClasses, MAX_CONVERGENCE_POINTS, pathAnalysisCsv, pathLines, timeDistribution, type CompletedAnalysis } from "./path-report";
+import { CLASS_COUNT, convergence, describeConflict, formatDuration, formatShare, groupIntoClasses, MAX_CONVERGENCE_POINTS, pathAnalysisCsv, pathLines, showsSpace, timeDistribution, type CompletedAnalysis } from "./path-report";
 import type { NodeConcept } from "./vocabulary";
 
 // Builders, as in path-analysis.test.ts
@@ -49,14 +49,14 @@ describe("pathLines", () => {
   it("indents the branches of a split, marks where each begins, and names the condition taken", () => {
     const path = analysed(beeUp, 50).paths.find((p) => p.nodes.includes("task3"))!; // the "No" path
     expect(pathLines(beeUp, path.trace)).toEqual([
-      { depth: 0, branchStart: false, text: 'Start "start"' },
-      { depth: 0, branchStart: false, text: 'AND-Split "split": stock = No' }, // drawn at the split
-      { depth: 1, branchStart: true, text: 'Activity "task1"' },
-      { depth: 1, branchStart: true, text: 'Activity "task2"' },
-      { depth: 0, branchStart: false, text: 'AND-Join "join"' }, // back outside the branches
-      { depth: 0, branchStart: false, text: 'Decision "dec" → stock == No' }, // as BEE-UP: On Stock? --> Stock = 'No'
-      { depth: 0, branchStart: false, text: 'Activity "task3"' },
-      { depth: 0, branchStart: false, text: 'End "end3"' },
+      { depth: 0, branchStart: false, text: 'Start "start"', start: 0, end: 0 },
+      { depth: 0, branchStart: false, text: 'AND-Split "split": stock = No', start: 0, end: 0 }, // drawn at the split
+      { depth: 1, branchStart: true, text: 'Activity "task1"', start: 0, end: 30 }, // both branches run at the same time
+      { depth: 1, branchStart: true, text: 'Activity "task2"', start: 0, end: 20 },
+      { depth: 0, branchStart: false, text: 'AND-Join "join"', start: 30, end: 30 }, // back outside the branches, once the longer branch is done
+      { depth: 0, branchStart: false, text: 'Decision "dec" → stock == No', start: 30, end: 30 }, // as BEE-UP: On Stock? --> Stock = 'No'
+      { depth: 0, branchStart: false, text: 'Activity "task3"', start: 30, end: 40 },
+      { depth: 0, branchStart: false, text: 'End "end3"', start: 40, end: 40 },
     ]);
   });
 
@@ -113,8 +113,8 @@ describe("pathAnalysisCsv", () => {
 describe("timeDistribution", () => {
   /** A finished analysis whose finished runs have the execution times `times`, and one run that did not finish. */
   function withTimes(times: number[]): CompletedAnalysis {
-    const runs = times.map((time) => ({ outcome: "finished" as const, trace: [], executionTime: time, cycleTime: time + 1, path: 0 }));
-    return { ok: true, runs: times.length + 1, seed: 1, paths: [], allRuns: [...runs, { outcome: "aborted", trace: [], executionTime: 999, cycleTime: null, path: null }], noStep: 0, aborted: 1, expectedExecutionTime: null, expectedCycleTime: null, nodeExecutions: {} };
+    const runs = times.map((time) => ({ outcome: "finished" as const, trace: [], executionTime: time, cycleTime: time + 1, cycleTimeWithoutTransport: time + 1, transportTime: 0, distance: 0, conflicts: [], path: 0 })); // no space: nothing carried
+    return { ok: true, runs: times.length + 1, seed: 1, paths: [], allRuns: [...runs, { outcome: "aborted", trace: [], executionTime: 999, cycleTime: null, cycleTimeWithoutTransport: null, transportTime: 0, distance: 0, conflicts: [], path: null }], noStep: 0, aborted: 1, expectedExecutionTime: null, expectedCycleTime: null, expectedCycleTimeWithoutTransport: null, expectedTransportTime: null, expectedDistance: null, conflicts: [], nodeExecutions: {} };
   }
 
   it("counts each value over the finished runs, with E, σ, minimum, maximum and the 90 % quantile", () => {
@@ -169,9 +169,9 @@ describe("timeDistribution", () => {
 describe("convergence", () => {
   /** A finished analysis whose finished runs have the cycle times `times`, in this order, with an aborted run in between. */
   function withTimes(times: number[]): CompletedAnalysis {
-    const runs = times.map((time) => ({ outcome: "finished" as const, trace: [], executionTime: time, cycleTime: time, path: 0 }));
-    runs.splice(1, 0, { outcome: "aborted" as never, trace: [], executionTime: 999, cycleTime: null as never, path: null as never }); // has no cycle time: skipped
-    return { ok: true, runs: runs.length, seed: 1, paths: [], allRuns: runs, noStep: 0, aborted: 1, expectedExecutionTime: null, expectedCycleTime: null, nodeExecutions: {} };
+    const runs = times.map((time) => ({ outcome: "finished" as const, trace: [], executionTime: time, cycleTime: time, cycleTimeWithoutTransport: time, transportTime: 0, distance: 0, conflicts: [] as never[], path: 0 })); // no space: nothing carried
+    runs.splice(1, 0, { outcome: "aborted" as never, trace: [], executionTime: 999, cycleTime: null as never, cycleTimeWithoutTransport: null as never, transportTime: 0, distance: 0, conflicts: [], path: null as never }); // has no cycle time: skipped
+    return { ok: true, runs: runs.length, seed: 1, paths: [], allRuns: runs, noStep: 0, aborted: 1, expectedExecutionTime: null, expectedCycleTime: null, expectedCycleTimeWithoutTransport: null, expectedTransportTime: null, expectedDistance: null, conflicts: [], nodeExecutions: {} };
   }
 
   it("gives the mean after each finished run, in the order the runs were made", () => {
@@ -200,5 +200,82 @@ describe("convergence", () => {
     expect(points[0].runs).toBe(1);
     expect(points[points.length - 1].runs).toBe(10000);
     expect(points[points.length - 1].mean).toBeCloseTo(Array.from({ length: 10000 }, (_, i) => i % 7).reduce((a, b) => a + b, 0) / 10000, 10); // no precision lost on the way
+  });
+});
+
+// ---------------------------------------------------------------------------------
+// Space (Plan3 steps 8 and 9)
+// ---------------------------------------------------------------------------------
+
+/** Start → AND-Split → print invoice (25 s) | wait (10 s) → print label (15 s) → AND-Join → End, both printing steps at the printer of the floor plan "hall" (case B), nothing carried. */
+function printing(): SimulationGraph {
+  const g = graph(
+    [node("start", "Start"), node("split", "AND-Split"), node("invoice", "Activity", 25), node("wait", "Activity", 10), node("label", "Activity", 15), node("join", "AND-Join"), node("end", "End")],
+    [flow("s0", "start", "split"), flow("s1", "split", "invoice"), flow("s2", "split", "wait"), flow("w", "wait", "label"), flow("i", "invoice", "join"), flow("l", "label", "join"), flow("e", "join", "end")],
+  );
+  const place = (id: string, capacity = Infinity) => ({ id, label: id, position: { x: 0, y: 0, z: 0 }, capacity });
+  g.space = { floorPlan: "hall", scale: 1, places: { printer: place("printer", 1), desk: place("desk") }, routes: { r: { id: "r", label: "r", from: "printer", to: "desk", length: 5, speed: 0 } }, placeOf: { invoice: "printer", label: "printer", wait: "desk" }, locationOf: { invoice: "printer", label: "printer", wait: "desk" }, processSpeeds: [], processCapacities: [] };
+  return g;
+}
+
+describe("pathLines with space", () => {
+  it("adds the way walked right before a step: from the node in case A, from the place in case B", () => {
+    const own = graph([node("start", "Start"), node("a", "Activity", 10), node("b", "Activity", 5), node("end", "End")], [flow("f0", "start", "a"), flow("f1", "a", "b"), flow("f2", "b", "end")]);
+    const at = (id: string) => ({ id, label: id, position: { x: 0, y: 0, z: 0 }, capacity: Infinity });
+    own.space = { floorPlan: null, scale: 1, places: { a: at("a"), b: at("b") }, routes: { f1: { id: "f1", label: "f1", from: "a", to: "b", length: 6, speed: 2 } }, placeOf: { a: "a", b: "b" }, locationOf: {}, processSpeeds: [], processCapacities: [] }; // 6 m at 2 m/s from a to b
+    const lines = pathLines(own, analysed(own, 1).paths[0].trace);
+    expect(lines.map((line) => line.walk)).toEqual([undefined, undefined, { time: 3, from: 'Activity "a"' }, undefined]); // only before b
+
+    const plan = printing(); // case B: the label is printed after the walk from the desk
+    plan.space!.routes.r.speed = 1;
+    const label = pathLines(plan, analysed(plan, 1).paths[0].trace).find((line) => line.text === 'Activity "label"')!;
+    expect(label.walk).toEqual({ time: 5, from: "desk" }); // the place by its name
+  });
+});
+
+describe("formatDuration", () => {
+  it("writes less than a minute in seconds, from a minute on as hh:mm:ss, from a day on as d:hh:mm:ss", () => {
+    expect([0, 6, 52.437, 59.994].map(formatDuration)).toEqual(["0 s", "6 s", "52.44 s", "59.99 s"]); // as before, up to two decimals
+    expect([60, 65, 81.4, 3599.6, 3600 * 25 + 61].map(formatDuration)).toEqual(["00:01:00", "00:01:05", "00:01:21", "01:00:00", "1:01:01:01"]); // whole seconds
+    expect(formatDuration(null)).toBe("–"); // no run finished
+  });
+});
+
+describe("showsSpace", () => {
+  it("is true with a separate floor plan, or with something carried in the model's own", () => {
+    expect(showsSpace(printing())).toBe(true); // case B, even when nothing is carried: conflicts can happen
+    const own = printing();
+    const flowRoute = (id: string, speed: number | null) => ({ id, label: id, from: "split", to: "invoice", length: 5, speed });
+    own.space = { ...own.space!, floorPlan: null, routes: { s1: flowRoute("s1", 0), s2: flowRoute("s2", null) } }; // case A, every Speed 0 or empty
+    expect(showsSpace(own)).toBe(false); // a BPMN model drawn before space looks as it did
+    own.space.routes.s1.speed = 1.4; // one flow is walked
+    expect(showsSpace(own)).toBe(true);
+    expect(showsSpace(beeUp)).toBe(false); // no space at all
+  });
+});
+
+describe("describeConflict", () => {
+  it("names the place and the two steps, and the overlap when it is about one run", () => {
+    const g = printing();
+    expect(describeConflict(g, { place: "printer", nodes: ["invoice", "label"], from: 10, to: 25 })).toBe('printer: Activity "invoice" and Activity "label", from 10 s to 25 s');
+    expect(describeConflict(g, { place: "printer", nodes: ["invoice", "label"] })).toBe('printer: Activity "invoice" and Activity "label"'); // over all runs
+    expect(describeConflict(g, { place: "printer", nodes: ["invoice", "label", "wait"] })).toBe('printer: Activity "invoice", Activity "label" and Activity "wait"'); // more than two, at a Capacity above 1
+  });
+});
+
+describe("pathAnalysisCsv with space", () => {
+  it("adds the transport figures, the conflicts of each path and how often each conflict happens", () => {
+    const lines = pathAnalysisCsv(printing(), analysed(printing(), 4), "Order").split("\r\n");
+    expect(lines).toEqual(expect.arrayContaining(["Expected cycle time without transport (s);25", "Expected transport time (s);0", "Expected distance (m);0"]));
+    expect(lines).toContain("Standard deviation of the transport time (s);0"); // the spread of the new times too
+    const head = "Path;Probability (%);Runs;Execution time (s);Cycle time (s);Cycle time without transport (s);Transport time (s);Distance (m);Conflicts;Elements";
+    expect(lines[lines.indexOf(head) + 1]).toMatch(/^1;100;4;50;25;25;0;0;"printer: Activity ""invoice"" and Activity ""label"", from 10 s to 25 s";/); // invoice 0–25 s, label 10–25 s
+    expect(lines[lines.indexOf("Conflict;Runs;Share (%)") + 1]).toBe('"printer: Activity ""invoice"" and Activity ""label""";4;100'); // in every run
+    expect(lines).toContain("Run;Outcome;Path;Execution time (s);Cycle time (s);Cycle time without transport (s);Transport time (s);Distance (m)");
+    expect(lines).toContain("1;finished;1;50;25;25;0;0");
+  });
+
+  it("leaves them out when nothing is carried and there is no separate floor plan", () => {
+    expect(pathAnalysisCsv(beeUp, analysed(beeUp, 4), "Order")).not.toMatch(/transport|Distance|Conflict/);
   });
 });

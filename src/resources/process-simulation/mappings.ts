@@ -89,6 +89,7 @@ export const MAPPINGS: Readonly<Record<string, LanguageMapping>> = {
       data: {
         ExecutionTime: "Execution Time (s) 2.0", // CHECK: ATTRIBUTE NAME of the time in whole seconds
         Location: "Location 2.0", // CHECK: ATTRIBUTE NAME of the reference to a task of the floor-plan model (case B)
+        Capacity: "Capacity 2.0", // CHECK: ATTRIBUTE NAME; read where the task is a place of a floor plan (case B): how many steps at once, empty = no limit
       },
       place: true, // a task drawn at its real position is a Place: in case A its own, in a second BPMN model used as floor plan one the process refers to
     },
@@ -103,7 +104,7 @@ export const MAPPINGS: Readonly<Record<string, LanguageMapping>> = {
       concept: "SequenceFlow", // CHECK: RELATION CLASS NAME (the key above)
       data: {
         TransitionCondition: "Transition Condition Table 2.0", // CHECK: ATTRIBUTE NAME of the condition table
-        Speed: "Speed (m/s) 2.0", // CHECK: ATTRIBUTE NAME; empty or 0 (the metamodel's default) means no transport on this flow
+        Speed: "Speed (m/s) 2.0", // CHECK: ATTRIBUTE NAME; how fast one moves along this route, read where the flow is a route (case A the process, case B the floor plan); empty or 0 (the metamodel's default) means no transport along it
       },
       route: true, // a flow drawn between placed tasks is a Route: in case A the token walks along it, in a floor-plan model it is a way between places
     },

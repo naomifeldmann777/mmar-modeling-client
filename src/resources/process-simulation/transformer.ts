@@ -60,8 +60,15 @@
  * the caller loads and passes as `floorPlan`; only its Place elements and Route lines are read,
  * never its process, and a node's place is the one its Location refers to. A length is taken
  * centre to centre through the line's points (source, bendpoints, target), in 3D (Plan3 D4).
- * Speed: empty or 0 is 0 (no transport, D2), a number as read, other text null. Scale: empty
- * is 1, a number as read, other text null. The validator judges all of these.
+ * The Speed belongs to the route (decided with Naomi, 1 Dec 2026): case A the Speed of each
+ * process flow, case B the Speed of each line of the floor plan; a process flow with a Speed in
+ * case B is listed in processSpeeds for the validator (check 34). Likewise the Capacity belongs
+ * to the place: read from the places of the floor plan in case B (in case A no two tasks share a
+ * place, so none is read); a process node with a Capacity in case B is listed in
+ * processCapacities (check 36). Speed: empty or 0 is 0 (no transport, D2), a number as read,
+ * other text null. Capacity: empty is Infinity (no limit), a whole number of 1 or more as read,
+ * other text null. Scale: empty is 1, a number as read, other text null. The validator judges
+ * all of these.
  *
  * Source: spec 3 (unmapped elements are ignored), spec 6.2 (a draw belongs to the node at
  * which it occurs, whatever the metamodel looks like), spec 7 (nodes, flows, variables and
@@ -320,12 +327,7 @@ export function transformModel(
       if (!sceneType.attributes?.some((attribute) => attribute.name === attributeName)) issue(null, `The simulation mapping names the model attribute "${attributeName}" as its ${concept}, but the metamodel "${sceneType.name}" has no such attribute.`); // spec 10, check 2, as for a class attribute
     }
     const floorPlanId = floorPlanReference(sceneType, sceneInstance, sceneMapping); // case B when set
-    const result: GraphSpace = { floorPlan: floorPlanId, scale: 1, places: {}, routes: {}, placeOf: {}, locationOf: {}, speedOf: {} }; // filled below
-
-    for (const flowId of Object.keys(graph.flows)) {
-      const text = textOf(flowId, "Speed"); // e.g. "1,5"; "" when not given
-      result.speedOf[flowId] = text === "" ? 0 : parseDecimal(text); // empty: no transport (D2); a negative number or text is kept for the validator
-    }
+    const result: GraphSpace = { floorPlan: floorPlanId, scale: 1, places: {}, routes: {}, placeOf: {}, locationOf: {}, processSpeeds: [], processCapacities: [] }; // filled below
     for (const nodeId of Object.keys(graph.nodes)) {
       const target = dataOf(nodeId, "Location")?.role_instance_from?.uuid_has_reference_class_instance; // the element the Location refers to, in whichever model
       if (target) result.locationOf[nodeId] = target; // also in case A, so the validator can say it is not used there
@@ -337,22 +339,28 @@ export function transformModel(
       for (const nodeId of Object.keys(graph.nodes)) {
         const element = elements.get(nodeId)!; // every node comes from an element of this model
         if (!classMappings.get(element.uuid_class)?.place) continue; // e.g. a gateway: no place, it only passes tokens on
-        result.places[nodeId] = { id: nodeId, label: graph.nodes[nodeId].label, position: positionOf(element) }; // where it is drawn
+        result.places[nodeId] = { id: nodeId, label: graph.nodes[nodeId].label, position: positionOf(element), capacity: Infinity }; // where it is drawn; it shares its place with no other task, so a Capacity would not matter
         result.placeOf[nodeId] = nodeId; // it is its own place
       }
       for (const flow of Object.values(graph.flows)) {
         if (!classMappings.get(elements.get(flow.id)!.uuid_class)?.route) continue; // `!`: a flow comes from a line of this model; a class that plays no Route is no way
-        result.routes[flow.id] = { id: flow.id, label: flow.label, from: flow.source, to: flow.target, length: lineLength(relations.get(flow.id)!, elements) } satisfies GraphRoute; // the token walks along it, by its own uuid
+        result.routes[flow.id] = { id: flow.id, label: flow.label, from: flow.source, to: flow.target, length: lineLength(relations.get(flow.id)!, elements), speed: speedOf(textOf(flow.id, "Speed")) } satisfies GraphRoute; // the token walks along it, by its own uuid, at its own Speed
       }
     } else if (floorPlan === null || floorPlan.sceneInstance.uuid !== floorPlanId) {
       issue(null, `The floor plan of this model could not be read: the model it refers to could not be loaded, or its language has no simulation mapping.`); // spec 10, check 2: without it no place is known
     } else {
       // Case B: the places and routes of the floor-plan model; nothing else of it is read.
+      for (const flowId of Object.keys(graph.flows)) {
+        if (speedOf(textOf(flowId, "Speed")) !== 0) result.processSpeeds.push(flowId); // a Speed here does nothing: the floor plan's routes carry it (check 34)
+      }
+      for (const nodeId of Object.keys(graph.nodes)) {
+        if (textOf(nodeId, "Capacity") !== "") result.processCapacities.push(nodeId); // likewise a Capacity: the floor plan's places carry it (check 36)
+      }
       const planRoles = rolesOf(floorPlan.sceneType, floorPlan.mapping); // its metaclass uuid -> its spatial roles
       const planElements = new Map<string, ClassInstance>([...floorPlan.sceneInstance.class_instances.map((instance) => [instance.uuid, instance] as const), ...floorPlan.sceneInstance.relationclasses_instances.map((relation) => [relation.uuid, relation] as const)]); // boxes, bendpoints and lines of the floor plan
       result.scale = scaleOf(floorPlan.sceneType, floorPlan.sceneInstance, floorPlan.sceneMapping); // its positions are the ones measured (D3)
       for (const element of floorPlan.sceneInstance.class_instances) {
-        if (planRoles.get(element.uuid_class)?.place) result.places[element.uuid] = { id: element.uuid, label: nameOf(element), position: positionOf(element) } satisfies GraphPlace; // a place of the floor plan
+        if (planRoles.get(element.uuid_class)?.place) result.places[element.uuid] = { id: element.uuid, label: nameOf(element), position: positionOf(element), capacity: capacityOf(attributeText(element, planRoles.get(element.uuid_class)?.capacity)) } satisfies GraphPlace; // a place of the floor plan, with how many steps it takes at once
       }
       for (const relation of floorPlan.sceneInstance.relationclasses_instances) {
         if (!planRoles.get(relation.uuid_class)?.route) continue; // e.g. a random generator: no way to walk
@@ -362,6 +370,7 @@ export function transformModel(
           from: relation.role_instance_from?.uuid_has_reference_class_instance ?? null, // one end
           to: relation.role_instance_to?.uuid_has_reference_class_instance ?? null, // the other
           length: lineLength(relation, planElements), // through its bendpoints
+          speed: speedOf(attributeText(relation, planRoles.get(relation.uuid_class)?.speed)), // how fast one moves along it
         } satisfies GraphRoute;
       }
       for (const [nodeId, target] of Object.entries(result.locationOf)) {
@@ -398,14 +407,36 @@ function scaleOf(sceneType: SceneType, sceneInstance: SceneInstance, sceneMappin
   return text === "" || UNSET_VALUES.includes(text) ? 1 : parseDecimal(text); // not given: one unit is one metre
 }
 
-/** The spatial roles of each metaclass of `sceneType`, by uuid, as `mapping` gives them by name; classes without a role are absent. */
-function rolesOf(sceneType: SceneType, mapping: LanguageMapping): Map<string, { place?: true; route?: true }> {
-  const roles = new Map<string, { place?: true; route?: true }>(); // metaclass uuid -> its roles
+/**
+ * The spatial roles of each metaclass of `sceneType`, by uuid, as `mapping` gives them by name,
+ * with the uuids of its Speed attribute (for a Route) and its Capacity attribute (for a Place);
+ * classes without a role are absent.
+ */
+function rolesOf(sceneType: SceneType, mapping: LanguageMapping): Map<string, { place?: true; route?: true; speed?: string; capacity?: string }> {
+  const roles = new Map<string, { place?: true; route?: true; speed?: string; capacity?: string }>(); // metaclass uuid -> its roles
   for (const metaclass of [...sceneType.classes, ...sceneType.relationclasses]) {
     const classMapping = Object.hasOwn(mapping, metaclass.name) ? mapping[metaclass.name] : undefined; // hasOwn, as in mappingFor
-    if (classMapping?.place || classMapping?.route) roles.set(metaclass.uuid, { place: classMapping.place, route: classMapping.route });
+    const uuidOf = (attributeName: string | undefined) => metaclass.attributes.find((attribute) => attribute.name === attributeName)?.uuid; // none: every element of the class is read as empty
+    if (classMapping?.place || classMapping?.route) roles.set(metaclass.uuid, { place: classMapping.place, route: classMapping.route, speed: uuidOf(classMapping.data?.Speed), capacity: uuidOf(classMapping.data?.Capacity) }); // e.g. the uuids of "Speed (m/s) 2.0" and "Capacity 2.0"
   }
   return roles; // a missing class name was reported when the floor plan's language was used as a process, if ever; here it simply plays no role
+}
+
+/** A Speed as written: empty is 0 (no transport, Plan3 D2), a number as read with a comma or a dot, other text null (check 29). Example: "1,5" -> 1.5. */
+function speedOf(text: string): number | null {
+  return text === "" ? 0 : parseDecimal(text);
+}
+
+/** A Capacity as written: empty is Infinity (no limit), a whole number of 1 or more as read, other text null (check 35). Example: "1" -> 1, "" -> Infinity, "0" -> null. */
+function capacityOf(text: string): number | null {
+  if (text === "") return Infinity; // not given: any number of steps at once
+  return /^\d+$/.test(text) && Number(text) >= 1 ? Number(text) : null; // digits only, and at least one step
+}
+
+/** The trimmed text of `element`'s instance of the meta attribute `metaAttributeId`; "" when there is none or it was never set. */
+function attributeText(element: ClassInstance, metaAttributeId: string | undefined): string {
+  const text = (element.attribute_instance?.find((attribute) => attribute.uuid_attribute === metaAttributeId)?.value ?? "").trim(); // no instance: drawn before the attribute existed
+  return UNSET_VALUES.includes(text) ? "" : text; // as textOf does for the process model
 }
 
 /** An element's drawn position, in scene units; 0 where MMAR stores no coordinate. */

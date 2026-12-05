@@ -318,28 +318,32 @@ describe("transformModel: elements that cannot carry their concept", () => {
 // ---------------------------------------------------------------------------------
 
 describe("transformModel: space", () => {
-  // A small spatial language: tasks are Places with a Location, flows are Routes with a Speed;
-  // the model has a Scale and a Floor plan.
+  // A small spatial language: tasks are Places with a Location and a Capacity, flows are Routes
+  // with a Speed; the model has a Scale and a Floor plan.
   const spatialType = {
     name: "Spatial test language",
-    classes: ["Start", "Task", "End", "Kink"].map((className) => ({ uuid: `s-${className}`, name: className, attributes: className === "Task" ? [nameAttribute, plainAttribute("s-loc", "Loc")] : [nameAttribute] })), // only a task has a Location
+    classes: ["Start", "Task", "End", "Kink"].map((className) => ({ uuid: `s-${className}`, name: className, attributes: className === "Task" ? [nameAttribute, plainAttribute("s-loc", "Loc"), plainAttribute("s-cap", "Cap")] : [nameAttribute] })), // only a task has a Location and a Capacity
     relationclasses: [{ uuid: "s-flow", name: "Flow", attributes: [nameAttribute, plainAttribute("s-speed", "Speed")] }],
     attributes: [plainAttribute("s-scale", "Scale"), plainAttribute("s-plan", "Plan")], // the model's own attributes
   } as unknown as SceneType;
   const SPATIAL: LanguageMapping = {
     Start: { concept: "Start" },
-    Task: { concept: "Activity", data: { Location: "Loc" }, place: true }, // a task is a place; in case B it refers to one
+    Task: { concept: "Activity", data: { Location: "Loc", Capacity: "Cap" }, place: true }, // a task is a place; in case B it refers to one
     End: { concept: "End" },
     Flow: { concept: "SequenceFlow", data: { Speed: "Speed" }, route: true }, // a flow is a way
   };
   const MODEL_DATA = { Scale: "Scale", FloorPlan: "Plan" }; // where the model-wide data is
 
-  /** A box at (x, y, z), with its Location referring to `location` if given. */
-  const at = (id: string, className: string, [x, y, z]: number[], location?: string) => ({
+  /** A box at (x, y, z), with its Location referring to `location` and its Capacity text `capacity` if given. */
+  const at = (id: string, className: string, [x, y, z]: number[], location?: string, capacity?: string) => ({
     uuid: id,
     uuid_class: `s-${className}`,
     coordinates_2d: { x, y, z }, // where it is drawn
-    attribute_instance: [name(id, id), ...(location ? [{ uuid: `${id}-loc`, uuid_attribute: "s-loc", value: location, table_attributes: [], role_instance_from: { uuid_has_reference_class_instance: location } }] : [])],
+    attribute_instance: [
+      name(id, id),
+      ...(location ? [{ uuid: `${id}-loc`, uuid_attribute: "s-loc", value: location, table_attributes: [], role_instance_from: { uuid_has_reference_class_instance: location } }] : []),
+      ...(capacity !== undefined ? [plain(id, "s-cap", capacity)] : []),
+    ],
   });
   /** A flow through the points `via` (element uuids, source first, target last) with the Speed text `speed`. */
   const way = (id: string, via: string[], speed: string) => ({
@@ -363,36 +367,37 @@ describe("transformModel: space", () => {
   it("case A: reads the tasks as their own places and the flows' drawn lengths, Speed and Scale", () => {
     const process = model(
       "process",
-      [at("start", "Start", [-10, 0, 0]), at("a", "Task", [0, 0, 0]), at("kink", "Kink", [3, 0, 0]), at("b", "Task", [3, 4, 0]), at("end", "End", [3, 4, 2])],
+      [at("start", "Start", [-10, 0, 0]), at("a", "Task", [0, 0, 0], undefined, "1"), at("kink", "Kink", [3, 0, 0]), at("b", "Task", [3, 4, 0]), at("end", "End", [3, 4, 2])], // a's Capacity does not matter: no other task shares its place
       [way("f1", ["start", "a"], ""), way("f2", ["a", "kink", "b"], "1,5"), way("f3", ["b", "end"], "abc")],
       "0,5",
     );
     expect(transformModel(spatialType, process, SPATIAL, { sceneMapping: MODEL_DATA, floorPlan: null }).space).toEqual({
       floorPlan: null, // its own floor plan
       scale: 0.5,
-      places: { a: { id: "a", label: "a", position: { x: 0, y: 0, z: 0 } }, b: { id: "b", label: "b", position: { x: 3, y: 4, z: 0 } } }, // Start and End are no places
+      places: { a: { id: "a", label: "a", position: { x: 0, y: 0, z: 0 }, capacity: Infinity }, b: { id: "b", label: "b", position: { x: 3, y: 4, z: 0 }, capacity: Infinity } }, // Start and End are no places
       routes: { // case A: the process flows are the routes
-        f1: { id: "f1", label: "f1", from: "start", to: "a", length: 10 },
-        f2: { id: "f2", label: "f2", from: "a", to: "b", length: 7 }, // around its bendpoint, 3 + 4
-        f3: { id: "f3", label: "f3", from: "b", to: "end", length: 2 }, // only in height
+        f1: { id: "f1", label: "f1", from: "start", to: "a", length: 10, speed: 0 }, // empty: no transport
+        f2: { id: "f2", label: "f2", from: "a", to: "b", length: 7, speed: 1.5 }, // around its bendpoint, 3 + 4; a comma
+        f3: { id: "f3", label: "f3", from: "b", to: "end", length: 2, speed: null }, // only in height; text for the validator
       },
       placeOf: { a: "a", b: "b" }, // each task is its own place
       locationOf: {},
-      speedOf: { f1: 0, f2: 1.5, f3: null }, // empty: no transport; a comma; text for the validator
+      processSpeeds: [], // the flows are the routes: their Speed is the routes'
+      processCapacities: [], // the tasks are the places
     });
   });
 
   it("case B: reads only the places and routes of the floor plan, and each task's place from its Location", () => {
     const plan = model(
       "plan-1",
-      [at("warehouse", "Task", [0, 0, 0]), at("ramp", "Task", [30, 0, 0]), at("printer", "Task", [30, 40, 0]), at("junction", "Kink", [0, 40, 0])],
-      [way("r1", ["warehouse", "ramp"], "0"), way("r2", ["ramp", "printer"], "0"), way("r3", ["warehouse", "junction", "printer"], "0")],
+      [at("warehouse", "Task", [0, 0, 0], undefined, ""), at("ramp", "Task", [30, 0, 0], undefined, "2"), at("printer", "Task", [30, 40, 0], undefined, "zwei"), at("junction", "Kink", [0, 40, 0])],
+      [way("r1", ["warehouse", "ramp"], "1,4"), way("r2", ["ramp", "printer"], ""), way("r3", ["warehouse", "junction", "printer"], "3")],
       "2",
     );
     const process = model(
       "process",
-      [at("start", "Start", [0, 0, 0]), at("a", "Task", [100, 0, 0], "warehouse"), at("b", "Task", [200, 0, 0], "nowhere"), at("end", "End", [300, 0, 0])], // drawn anywhere: their positions do not count
-      [way("f1", ["start", "a"], "0"), way("f2", ["a", "b"], "1"), way("f3", ["b", "end"], "0")],
+      [at("start", "Start", [0, 0, 0]), at("a", "Task", [100, 0, 0], "warehouse", "1"), at("b", "Task", [200, 0, 0], "nowhere", ""), at("end", "End", [300, 0, 0])], // drawn anywhere: their positions do not count
+      [way("f1", ["start", "a"], "0"), way("f2", ["a", "b"], "1"), way("f3", ["b", "end"], "")],
       "",
       "plan-1",
     );
@@ -400,11 +405,14 @@ describe("transformModel: space", () => {
     expect(space.floorPlan).toBe("plan-1");
     expect(space.scale).toBe(2); // the floor plan's, not the process model's
     expect(Object.keys(space.places)).toEqual(["warehouse", "ramp", "printer"]); // the junction is no place
-    expect(space.routes.r3).toEqual({ id: "r3", label: "r3", from: "warehouse", to: "printer", length: 70 }); // 40 up to the junction, 30 across
+    expect(space.routes.r3).toEqual({ id: "r3", label: "r3", from: "warehouse", to: "printer", length: 70, speed: 3 }); // 40 up to the junction, 30 across; its own Speed
+    expect([space.routes.r1.speed, space.routes.r2.speed]).toEqual([1.4, 0]); // a comma; empty: no transport along it
     expect(space.placeOf).toEqual({ a: "warehouse" }); // "nowhere" is no place of the floor plan
     expect(space.locationOf).toEqual({ a: "warehouse", b: "nowhere" }); // as given, for the validator
     expect(Object.keys(space.routes)).toEqual(["r1", "r2", "r3"]); // only the floor plan's lines: the process flows are no ways in case B
-    expect(space.speedOf).toEqual({ f1: 0, f2: 1, f3: 0 }); // but they say how fast
+    expect(space.processSpeeds).toEqual(["f2"]); // a Speed on a process flow does nothing here: listed for check 34; 0 and empty are fine
+    expect(Object.values(space.places).map((place) => place.capacity)).toEqual([Infinity, 2, null]); // empty: no limit; a whole number; text for check 35
+    expect(space.processCapacities).toEqual(["a"]); // likewise a Capacity on a process task, for check 36; empty is fine
   });
 
   it("skips a point of a line that names no element, as only damaged data can have", () => {
