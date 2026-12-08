@@ -33,19 +33,29 @@
  * single outgoing flow carries no condition, so it is always taken.
  *
  * Spatial roles (Plan3, "Spatial Process Simulation in MMAR" section 3): next to its process
- * concept a class may play `place` (its elements are Places, at their drawn position) and
- * `route` (its lines are Routes, their drawn length is the distance). They read no attribute,
- * so they are not data; Location, the reference to a Place, is a data concept like Speed.
- * Places and Routes count only in the
- * floor-plan model: the process model itself when its "Floor plan" is empty (case A), another
- * model when it refers to one (case B). So the same BPMN mapping serves a process model and a
- * second BPMN model used as floor plan. The model-wide data (Scale, Floor plan) is mapped per
- * scene type in SCENE_MAPPINGS, since it belongs to no class.
+ * concept a class may play roles: "Place" (its elements are Places, at their drawn position)
+ * and "Route" (its lines are Routes, their drawn length is the distance), with the same names
+ * as in the vocabulary (SpatialRole, DATA_CONCEPT_OWNERS). A role itself reads no
+ * attribute, but data can belong to it: a Route's Speed, a Place's Capacity, mapped in `data`
+ * of the class that plays the role. Location, the reference to a Place, belongs to the
+ * activity. Places and Routes count only in the floor-plan model: the process model itself
+ * when its "Floor plan" is empty (case A), another model when it refers to one (case B). So
+ * the same BPMN mapping serves a process model and a second BPMN model used as floor plan. The
+ * model-wide data (Scale, Floor plan) is mapped per scene type in SCENE_MAPPINGS, since it
+ * belongs to no class.
+ *
+ * A language that only draws floor plans (decided with Naomi, 8 Dec 2026) maps its classes by
+ * their role alone, without a concept, for example
+ *   "Room":     { roles: ["Place"], data: { Capacity: "Capacity" } }
+ *   "Corridor": { roles: ["Route"], data: { Speed: "Speed (m/s)" } }
+ * with its Scale in SCENE_MAPPINGS. Its models can be the floor plan of a process in another
+ * language (case B); they are no process themselves, since their elements are no nodes or
+ * flows. A junction needs no mapping: every element a route connects is a stop on the way.
  *
  * Source: spec 2.1 and 2.2 (the concepts), spec 3 (the BPMN rows of the mapping table),
  * spec 5.3 (waiting depends on the concept alone), Plan2 A1 and A2.
  */
-import type { DataConcept, ElementConcept, NodeConcept, SceneDataConcept } from "./vocabulary"; // a mapping speaks only in concepts
+import type { DataConcept, ElementConcept, NodeConcept, SceneDataConcept, SpatialRole } from "./vocabulary"; // a mapping speaks only in concepts and roles
 
 // ---------------------------------------------------------------------------------
 // Types
@@ -59,10 +69,9 @@ export interface SplitOrJoin {
 
 /** What one class of a metamodel plays in the simulation. */
 export interface ClassMapping {
-  concept: ElementConcept | SplitOrJoin; // one concept, or two to choose from by the flows
+  concept?: ElementConcept | SplitOrJoin; // one concept, or two to choose from by the flows; none for a class that only plays a spatial role, e.g. a room of a floor-plan language
   data?: Partial<Record<DataConcept, string>>; // data concept -> NAME of the class's attribute that holds it (spec 2.2)
-  place?: true; // spatial role: its elements are Places, at their drawn position
-  route?: true; // spatial role: its lines are Routes, their drawn length is the distance
+  roles?: readonly SpatialRole[]; // the spatial roles it plays: "Place" (its elements are Places, at their drawn position), "Route" (its lines are Routes, their drawn length is the distance)
 }
 
 /** The model-wide data of one modelling language: scene data concept -> NAME of the scene type's attribute that holds it. */
@@ -91,7 +100,7 @@ export const MAPPINGS: Readonly<Record<string, LanguageMapping>> = {
         Location: "Location 2.0", // CHECK: ATTRIBUTE NAME of the reference to a task of the floor-plan model (case B)
         Capacity: "Capacity 2.0", // CHECK: ATTRIBUTE NAME; read where the task is a place of a floor plan (case B): how many steps at once, empty = no limit
       },
-      place: true, // a task drawn at its real position is a Place: in case A its own, in a second BPMN model used as floor plan one the process refers to
+      roles: ["Place"], // a task drawn at its real position is a Place: in case A its own, in a second BPMN model used as floor plan one the process refers to
     },
     "Exclusive Gateway 2.0": { concept: "Decision" }, // CHECK: CLASS NAME. A Decision both to split and to merge, see the header
     "Parallel Gateway 2.0": { concept: { split: "AND-Split", join: "AND-Join" } }, // CHECK: CLASS NAME. Role by its incoming flows, see the header
@@ -106,7 +115,7 @@ export const MAPPINGS: Readonly<Record<string, LanguageMapping>> = {
         TransitionCondition: "Transition Condition Table 2.0", // CHECK: ATTRIBUTE NAME of the condition table
         Speed: "Speed (m/s) 2.0", // CHECK: ATTRIBUTE NAME; how fast one moves along this route, read where the flow is a route (case A the process, case B the floor plan); empty or 0 (the metamodel's default) means no transport along it
       },
-      route: true, // a flow drawn between placed tasks is a Route: in case A the token walks along it, in a floor-plan model it is a way between places
+      roles: ["Route"], // a flow drawn between placed tasks is a Route: in case A the token walks along it, in a floor-plan model it is a way between places
     },
     "Random Generator 2.0": {
       concept: "RandomGenerator", // CHECK: RELATION CLASS NAME (the key above; the plan calls this relation "Triggers")
@@ -147,6 +156,11 @@ export function sceneMappingFor(sceneTypeName: string): SceneMapping {
   return Object.hasOwn(SCENE_MAPPINGS, sceneTypeName) ? SCENE_MAPPINGS[sceneTypeName] : {}; // hasOwn, as in mappingFor; empty: Scale 1, no floor plan
 }
 
+/** Whether the class of `classMapping` plays `role`. Example: plays(BPMN "Task 2.0", "Place") → true. */
+export function plays(classMapping: ClassMapping | undefined, role: SpatialRole): boolean {
+  return classMapping?.roles?.includes(role) ?? false; // no mapping or no roles: it plays none
+}
+
 /**
  * The concept of one element of a class, given how many sequence flows lead into it.
  *
@@ -156,7 +170,7 @@ export function sceneMappingFor(sceneTypeName: string): SceneMapping {
  *   0 incoming flows  -> "AND-Split"   (the validator reports the missing flow, check 6)
  * A class with a single concept keeps it, whatever the flows.
  */
-export function resolveConcept(concept: ClassMapping["concept"], incomingFlows: number): ElementConcept {
+export function resolveConcept(concept: NonNullable<ClassMapping["concept"]>, incomingFlows: number): ElementConcept {
   if (typeof concept === "string") return concept; // one role only
   return incomingFlows > 1 ? concept.join : concept.split; // BPMN 13: converging when several flows lead in
 }

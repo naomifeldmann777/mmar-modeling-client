@@ -44,7 +44,7 @@ describe("loadFloorPlan", () => {
     const floorPlan = await loadFloorPlan(bpmn, process("hall"));
     expect(floorPlan?.sceneInstance).toBe(openCopy);
     expect(floorPlan?.sceneType).toBe(bpmn);
-    expect(floorPlan?.mapping["Task 2.0"]).toMatchObject({ place: true }); // the BPMN mapping: its tasks are the places
+    expect(floorPlan?.mapping["Task 2.0"]).toMatchObject({ roles: ["Place"] }); // the BPMN mapping: its tasks are the places
     expect(mocks.sceneInstancesGET).not.toHaveBeenCalled();
   });
 

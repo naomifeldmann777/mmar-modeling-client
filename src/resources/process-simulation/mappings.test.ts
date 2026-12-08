@@ -4,7 +4,7 @@
  * so a mistake made while editing MAPPINGS or SCENE_MAPPINGS fails here and not in a run.
  */
 import { describe, expect, it } from "vitest";
-import { MAPPINGS, mappingFor, resolveConcept, SCENE_MAPPINGS, sceneMappingFor } from "./mappings";
+import { MAPPINGS, mappingFor, plays, resolveConcept, SCENE_MAPPINGS, sceneMappingFor, type ClassMapping } from "./mappings";
 import { DATA_CONCEPT_OWNERS, ELEMENT_CONCEPTS, NODE_CONCEPTS, SCENE_DATA_CONCEPTS, type DataConcept } from "./vocabulary";
 
 describe("mappingFor", () => {
@@ -33,22 +33,27 @@ describe("resolveConcept", () => {
   });
 });
 
+/** The one or two concepts of a class; none for a class that only plays a spatial role. */
+const conceptsOf = (concept: ClassMapping["concept"]): string[] => (concept === undefined ? [] : typeof concept === "string" ? [concept] : [concept.split, concept.join]);
+
 describe("MAPPINGS", () => {
   const entries = Object.values(MAPPINGS).flatMap((language) => Object.entries(language)); // every class of every language
 
-  it("uses only concepts of the vocabulary, and node concepts for a split or join", () => {
-    for (const [className, { concept }] of entries) {
-      const concepts = typeof concept === "string" ? [concept] : [concept.split, concept.join]; // the one or two concepts of the class
-      for (const each of concepts) expect(ELEMENT_CONCEPTS, className).toContain(each); // spelled as in the spec
-      if (typeof concept !== "string") expect(NODE_CONCEPTS, className).toEqual(expect.arrayContaining([concept.split, concept.join])); // only nodes split or join
+  it("uses only concepts of the vocabulary, node concepts for a split or join, and no class without a concept or a role", () => {
+    for (const [className, { concept, roles }] of entries) {
+      if (concept === undefined) expect(roles?.length, className).toBeGreaterThan(0); // a class without a concept and without a role would do nothing
+      for (const each of conceptsOf(concept)) expect(ELEMENT_CONCEPTS, className).toContain(each); // spelled as in the spec
+      if (concept !== undefined && typeof concept !== "string") expect(NODE_CONCEPTS, className).toEqual(expect.arrayContaining([concept.split, concept.join])); // only nodes split or join
     }
   });
 
-  it("gives a data concept only to a class of a concept it belongs to (spec 2.2)", () => {
-    for (const [className, { concept, data }] of entries) {
-      const concepts = typeof concept === "string" ? [concept] : [concept.split, concept.join]; // every role the class can play
+  it("gives a data concept only to a class of a concept or a spatial role it belongs to (spec 2.2)", () => {
+    for (const [className, { concept, data, roles = [] }] of entries) {
+      const concepts = conceptsOf(concept); // every concept the class can play; `roles` its spatial roles
       for (const dataConcept of Object.keys(data ?? {}) as DataConcept[]) {
-        for (const each of concepts) expect(DATA_CONCEPT_OWNERS[dataConcept], className).toContain(each); // e.g. TransitionCondition only on SequenceFlow
+        const owners: readonly string[] = DATA_CONCEPT_OWNERS[dataConcept]; // concepts and roles
+        const owned = roles.some((role) => owners.includes(role)) || (concepts.length > 0 && concepts.every((each) => owners.includes(each))); // e.g. Capacity by the role Place, TransitionCondition by the concept SequenceFlow
+        expect(owned, `${className}: ${dataConcept}`).toBe(true);
       }
     }
   });
@@ -56,19 +61,25 @@ describe("MAPPINGS", () => {
 
 describe("spatial roles", () => {
   const entries = Object.values(MAPPINGS).flatMap((language) => Object.entries(language)); // every class of every language
-  const conceptsOf = (concept: (typeof entries)[number][1]["concept"]) => (typeof concept === "string" ? [concept] : [concept.split, concept.join]); // the one or two concepts of a class
 
-  it("makes only executed elements Places, and only sequence flows Routes", () => {
+  it("makes a class with a concept a Place only as an executed element and a Route only as a sequence flow; one without a concept may play either", () => {
     for (const [className, mapping] of entries) {
-      if (mapping.place) for (const each of conceptsOf(mapping.concept)) expect(NODE_CONCEPTS, className).toContain(each); // a step happens somewhere; a flow or a variable does not
-      if (mapping.route) expect(conceptsOf(mapping.concept), className).toEqual(["SequenceFlow"]); // a token travels along a flow
+      if (mapping.concept === undefined) continue; // e.g. a room of a floor-plan language: only a place
+      if (plays(mapping, "Place")) for (const each of conceptsOf(mapping.concept)) expect(NODE_CONCEPTS, className).toContain(each); // a step happens somewhere; a flow or a variable does not
+      if (plays(mapping, "Route")) expect(conceptsOf(mapping.concept), className).toEqual(["SequenceFlow"]); // in a process, a token travels along a flow
     }
   });
 
-  it("maps BPMN 2.0 for both cases: tasks are Places with a Location, sequence flows are Routes with a Speed", () => {
+  it("maps BPMN 2.0 for both cases: tasks are Places with a Location and a Capacity, sequence flows are Routes with a Speed", () => {
     const bpmn = mappingFor("BPMN 2.0")!; // the language Naomi models in
-    expect(bpmn["Task 2.0"]).toMatchObject({ place: true, data: { Location: "Location 2.0" } }); // Location is data: a reference attribute is read
-    expect(bpmn["Sequence Flow 2.0"]).toMatchObject({ route: true, data: { Speed: "Speed (m/s) 2.0" } });
+    expect(bpmn["Task 2.0"]).toMatchObject({ roles: ["Place"], data: { Location: "Location 2.0", Capacity: "Capacity 2.0" } }); // Location is data: a reference attribute is read
+    expect(bpmn["Sequence Flow 2.0"]).toMatchObject({ roles: ["Route"], data: { Speed: "Speed (m/s) 2.0" } });
+    expect([plays(bpmn["Task 2.0"], "Place"), plays(bpmn["Task 2.0"], "Route"), plays(undefined, "Place")]).toEqual([true, false, false]); // how the transformer asks
+  });
+
+  it("gives the Speed to the role Route and the Capacity to the role Place, not to a concept", () => {
+    expect(DATA_CONCEPT_OWNERS.Speed).toEqual(["Route"]); // it describes the way, whatever concept its class has
+    expect(DATA_CONCEPT_OWNERS.Capacity).toEqual(["Place"]); // it describes the place
   });
 });
 

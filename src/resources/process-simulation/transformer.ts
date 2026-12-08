@@ -77,7 +77,7 @@
 import { table_rows, type Attribute, type AttributeInstance, type ClassInstance, type RelationclassInstance, type SceneInstance, type SceneType } from "@gds";
 import { NAME_ATTRIBUTE_UUID } from "@/constants";
 import type { ConditionRow, Distribution, DistributionEntry, GraphPlace, GraphRoute, GraphSpace, SimulationGraph } from "./graph";
-import { resolveConcept, sceneMappingFor, type LanguageMapping, type SceneMapping } from "./mappings"; // the mapping of the model's language, the split-or-join rule, the model-wide data
+import { plays, resolveConcept, sceneMappingFor, type LanguageMapping, type SceneMapping } from "./mappings"; // the mapping of the model's language, the split-or-join rule, the model-wide data
 import { parseDecimal } from "./numbers"; // probabilities and parameters may be written with a comma or a dot
 import { DATA_CONCEPT_OWNERS, DISTRIBUTION_DATA, DISTRIBUTION_TYPES, NODE_CONCEPTS, type DataConcept, type DistributionType, type ElementConcept, type NodeConcept } from "./vocabulary";
 
@@ -139,7 +139,7 @@ export function transformModel(
   // its meta attribute of that name has the uuid "m-condition", so a flow's condition is its
   // attribute instance of "m-condition". A name the metamodel lacks is a mistake in the
   // mapping (e.g. a typo, or a class renamed since), reported once, not per element.
-  const classMappings = new Map<string, { concept: LanguageMapping[string]["concept"]; data: Partial<Record<DataConcept, string>>; place?: true; route?: true }>(); // metaclass uuid -> its mapping
+  const classMappings = new Map<string, { concept?: LanguageMapping[string]["concept"]; data: Partial<Record<DataConcept, string>>; place: boolean; route: boolean }>(); // metaclass uuid -> its mapping
   for (const [className, classMapping] of Object.entries(mapping)) {
     const metaclass = metaclasses.find((candidate) => candidate.name === className); // the class the mapping means
     if (!metaclass) {
@@ -152,7 +152,7 @@ export function transformModel(
       if (attribute) data[dataConcept] = attribute.uuid; // found: read from every element of the class
       else issue(null, `The simulation mapping names the attribute "${attributeName}" of "${className}" as its ${dataConcept}, but the class has no such attribute.`); // spec 10, check 2
     }
-    classMappings.set(metaclass.uuid, { concept: classMapping.concept, data, place: classMapping.place, route: classMapping.route }); // relation instances carry their relation class in uuid_class too; the spatial roles for the space below
+    classMappings.set(metaclass.uuid, { concept: classMapping.concept, data, place: plays(classMapping, "Place"), route: plays(classMapping, "Route") }); // relation instances carry their relation class in uuid_class too; the spatial roles for the space below
   }
 
   // Step 2: how many sequence flows lead into each element, which settles the role of a
@@ -168,7 +168,7 @@ export function transformModel(
   const mapped = new Map<string, MappedElement>(); // element uuid -> what it plays
   for (const element of elements.values()) {
     const classMapping = classMappings.get(element.uuid_class); // undefined for a class the mapping does not name, e.g. a bendpoint
-    if (classMapping) mapped.set(element.uuid, { concept: resolveConcept(classMapping.concept, incomingFlows.get(element.uuid) ?? 0), data: classMapping.data });
+    if (classMapping?.concept) mapped.set(element.uuid, { concept: resolveConcept(classMapping.concept, incomingFlows.get(element.uuid) ?? 0), data: classMapping.data }); // a class without a concept only plays a spatial role (a room of a floor-plan language): no node, flow, variable or generator
   }
   const conceptOf = (id: string | null) => (id ? mapped.get(id)?.concept : undefined); // the concept of a connected element, if it has one
 
@@ -321,7 +321,7 @@ export function transformModel(
   // Pass 3, space (see the top of the file): only when asked for and the language maps anything spatial.
   const sceneMapping = space?.sceneMapping ?? {}; // where Scale and Floor plan are
   const floorPlan = space?.floorPlan ?? null; // case B: the floor-plan model
-  const spatial = Object.values(mapping).some((classMapping) => classMapping.place || classMapping.route || classMapping.data?.Location || classMapping.data?.Speed) || Object.keys(sceneMapping).length > 0; // e.g. BPMN 2.0: tasks are places; a language may also only refer to another language's places
+  const spatial = Object.values(mapping).some((classMapping) => plays(classMapping, "Place") || plays(classMapping, "Route") || classMapping.data?.Location || classMapping.data?.Speed) || Object.keys(sceneMapping).length > 0; // e.g. BPMN 2.0: tasks are places; a language may also only refer to another language's places
   if (space && spatial) {
     for (const [concept, attributeName] of Object.entries(sceneMapping) as [string, string][]) {
       if (!sceneType.attributes?.some((attribute) => attribute.name === attributeName)) issue(null, `The simulation mapping names the model attribute "${attributeName}" as its ${concept}, but the metamodel "${sceneType.name}" has no such attribute.`); // spec 10, check 2, as for a class attribute
@@ -356,7 +356,8 @@ export function transformModel(
       for (const nodeId of Object.keys(graph.nodes)) {
         if (textOf(nodeId, "Capacity") !== "") result.processCapacities.push(nodeId); // likewise a Capacity: the floor plan's places carry it (check 36)
       }
-      const planRoles = rolesOf(floorPlan.sceneType, floorPlan.mapping); // its metaclass uuid -> its spatial roles
+      const ownLanguage = floorPlan.sceneType.name === sceneType.name; // e.g. a second BPMN model: its mapping was checked above already
+      const planRoles = rolesOf(floorPlan.sceneType, floorPlan.mapping, ownLanguage ? () => undefined : (message) => issue(null, message)); // its metaclass uuid -> its spatial roles; a mistake in another language's mapping is reported (check 2), not silently read as empty
       const planElements = new Map<string, ClassInstance>([...floorPlan.sceneInstance.class_instances.map((instance) => [instance.uuid, instance] as const), ...floorPlan.sceneInstance.relationclasses_instances.map((relation) => [relation.uuid, relation] as const)]); // boxes, bendpoints and lines of the floor plan
       result.scale = scaleOf(floorPlan.sceneType, floorPlan.sceneInstance, floorPlan.sceneMapping); // its positions are the ones measured (D3)
       for (const element of floorPlan.sceneInstance.class_instances) {
@@ -410,16 +411,35 @@ function scaleOf(sceneType: SceneType, sceneInstance: SceneInstance, sceneMappin
 /**
  * The spatial roles of each metaclass of `sceneType`, by uuid, as `mapping` gives them by name,
  * with the uuids of its Speed attribute (for a Route) and its Capacity attribute (for a Place);
- * classes without a role are absent.
+ * classes without a role are absent. `report` hears of a class with a role, or one of these
+ * attributes, that the metamodel lacks. Example, a floor-plan language mapping
+ *   "Room": { roles: ["Place"], data: { Capacity: "Capacity" } }
+ * gives { place: true, route: false, capacity: <uuid of its attribute "Capacity"> } for the class Room.
+ * Used only in case B, for the floor-plan model; in case A the roles come from the process's
+ * own mapping (step 1), whose mistakes step 1 already reports.
  */
-function rolesOf(sceneType: SceneType, mapping: LanguageMapping): Map<string, { place?: true; route?: true; speed?: string; capacity?: string }> {
-  const roles = new Map<string, { place?: true; route?: true; speed?: string; capacity?: string }>(); // metaclass uuid -> its roles
-  for (const metaclass of [...sceneType.classes, ...sceneType.relationclasses]) {
-    const classMapping = Object.hasOwn(mapping, metaclass.name) ? mapping[metaclass.name] : undefined; // hasOwn, as in mappingFor
-    const uuidOf = (attributeName: string | undefined) => metaclass.attributes.find((attribute) => attribute.name === attributeName)?.uuid; // none: every element of the class is read as empty
-    if (classMapping?.place || classMapping?.route) roles.set(metaclass.uuid, { place: classMapping.place, route: classMapping.route, speed: uuidOf(classMapping.data?.Speed), capacity: uuidOf(classMapping.data?.Capacity) }); // e.g. the uuids of "Speed (m/s) 2.0" and "Capacity 2.0"
+function rolesOf(sceneType: SceneType, mapping: LanguageMapping, report: (message: string) => void): Map<string, { place: boolean; route: boolean; speed?: string; capacity?: string }> {
+  const roles = new Map<string, { place: boolean; route: boolean; speed?: string; capacity?: string }>(); // metaclass uuid -> its roles
+  const metaclasses = [...sceneType.classes, ...sceneType.relationclasses]; // boxes and lines
+  for (const [className, classMapping] of Object.entries(mapping)) {
+    const place = plays(classMapping, "Place"); // e.g. a BPMN task, a room
+    const route = plays(classMapping, "Route"); // e.g. a BPMN sequence flow, a corridor
+    if (!place && !route) continue; // plays no spatial role: not read from a floor plan
+    const metaclass = metaclasses.find((candidate) => candidate.name === className); // the class the mapping means
+    if (!metaclass) {
+      report(`The simulation mapping names the class "${className}", which the metamodel "${sceneType.name}" of the floor plan does not have.`); // spec 10, check 2
+      continue;
+    }
+    const uuidOf = (dataConcept: "Speed" | "Capacity") => {
+      const attributeName = classMapping.data?.[dataConcept]; // e.g. "Capacity"
+      if (attributeName === undefined) return undefined; // not mapped: every element of the class is read as empty
+      const uuid = metaclass.attributes.find((attribute) => attribute.name === attributeName)?.uuid;
+      if (!uuid) report(`The simulation mapping names the attribute "${attributeName}" of "${className}" as its ${dataConcept}, but the class of the floor plan's metamodel "${sceneType.name}" has no such attribute.`); // spec 10, check 2
+      return uuid;
+    };
+    roles.set(metaclass.uuid, { place, route, speed: uuidOf("Speed"), capacity: uuidOf("Capacity") }); // e.g. the uuids of "Speed (m/s) 2.0" and "Capacity 2.0"
   }
-  return roles; // a missing class name was reported when the floor plan's language was used as a process, if ever; here it simply plays no role
+  return roles;
 }
 
 /** A Speed as written: empty is 0 (no transport, Plan3 D2), a number as read with a comma or a dot, other text null (check 29). Example: "1,5" -> 1.5. */

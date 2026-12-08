@@ -128,9 +128,14 @@ export const DATA_CONCEPTS = [
 /** One of the data concepts above. */
 export type DataConcept = (typeof DATA_CONCEPTS)[number]; // derived from the list so the two can never drift apart
 
+/** A spatial role a class can play next to its concept: Place or Route (SPATIAL_ROLE_MEANINGS below). */
+export type SpatialRole = "Place" | "Route";
+
 /**
- * The element concepts each data concept belongs to (spec 2.2, column "Belongs to"). A list,
- * since ExecutionTime belongs to every concept that counts as an executed activity.
+ * The element concepts or spatial roles each data concept belongs to (spec 2.2, column
+ * "Belongs to"). A list, since ExecutionTime belongs to every concept that counts as an
+ * executed activity. Speed and Capacity belong to a role (decided with Naomi, 8 Dec 2026):
+ * they describe the way and the place, whatever concept the class that plays the role has.
  */
 export const DATA_CONCEPT_OWNERS = {
   TransitionCondition: ["SequenceFlow"], // a condition only makes sense on a flow, where it decides whether the flow is taken
@@ -142,10 +147,10 @@ export const DATA_CONCEPT_OWNERS = {
   Maximum: ["RandomGenerator"], // likewise
   VariableName: ["Variable"], // the name conditions use to refer to the variable
   ExecutionTime: ["Activity", "ForkActivity", "SynchronizedActivity"], // the executed activities take time; routing concepts, Start and End take none (spec 2.2)
-  Speed: ["SequenceFlow"], // the Speed belongs to the route, a flow that plays Route: case A a flow of the process, case B a line of the floor plan (decided with Naomi, 1 Dec 2026)
+  Speed: ["Route"], // how fast one moves along a way: data of the role Route (in BPMN a sequence flow), case A a flow of the process, case B a line of the floor plan
   Location: ["Activity", "ForkActivity", "SynchronizedActivity"], // the executed activities happen somewhere; routing concepts, Start and End do no work at a place
-  Capacity: ["Activity", "ForkActivity", "SynchronizedActivity"], // read from the element that plays Place in a floor plan, in BPMN a task; on a task of the process it does nothing (check 36)
-} as const satisfies Readonly<Record<DataConcept, readonly ElementConcept[]>>; // owners per data concept, and each owner a real concept
+  Capacity: ["Place"], // how many steps a place takes at once: data of the role Place (in BPMN a task of the floor plan); on a task of the process it does nothing (check 36)
+} as const satisfies Readonly<Record<DataConcept, readonly (ElementConcept | SpatialRole)[]>>; // owners per data concept, and each owner a real concept or role
 
 /** The meaning of each data concept, word for word from spec 2.2. */
 export const DATA_CONCEPT_MEANINGS: Readonly<Record<DataConcept, string>> = {
@@ -187,16 +192,17 @@ export const SCENE_DATA_CONCEPT_MEANINGS: Readonly<Record<SceneDataConcept, stri
 };
 
 /**
- * The spatial roles a class can play next to its process concept (Plan3 D1). They are not
- * data concepts, since they read no attribute: the element itself is the Place (its drawn
- * position) or the Route (its drawn line). Nor are they element concepts, because one class
- * plays both: in case A a BPMN task is an Activity and a Place, a sequence flow a SequenceFlow
- * and a Route. Location, which does read an attribute (a reference), is a data concept above.
+ * The spatial roles a class can play next to its process concept (Plan3 D1). A role itself
+ * reads no attribute: the element is the Place (its drawn position) or the Route (its drawn
+ * line). Nor are the roles element concepts, because one class plays both: in case A a BPMN
+ * task is an Activity and a Place, a sequence flow a SequenceFlow and a Route. Data can belong
+ * to a role, though: a Place has a Capacity, a Route a Speed (DATA_CONCEPT_OWNERS). Location
+ * says where an activity happens, so it belongs to the activity.
  */
 export const SPATIAL_ROLE_MEANINGS = {
   Place: "An element with a real position, where a step happens.", // read only from the floor-plan model
   Route: "A drawn line between Places, walkable both ways; its length, including bendpoints, is the distance.", // read only from the floor-plan model
-} as const;
+} as const satisfies Readonly<Record<SpatialRole, string>>; // one meaning per role
 
 /**
  * The kinds of distribution a random generator can draw from (spec 2.2, check 14). The

@@ -699,6 +699,25 @@ Steps done:
    where the work was done last. A token's stamp keeps the node that placed it and its walk.
    `PathLine.walk` names `from` as the user reads it; the panel writes "after 46 s walk from
    Activity "Kommissionieren"" before the window, only where a way took time.
+13. Speed and Capacity belong to a role (decided with Naomi, 8 Dec 2026): they describe the way
+   and the place, not the control flow or the activity. `DATA_CONCEPT_OWNERS` may name a
+   `SpatialRole`: Speed → Route, Capacity → Place; Location stays with the executed activities.
+   Nothing reads differently; the mapping test accepts a data concept owned by a role the class
+   plays. A language whose places or routes are classes of their own can now carry them too.
+14. Floor-plan languages (decided with Naomi, 8 Dec 2026): `ClassMapping.concept` is optional,
+   so a class can be mapped by its role alone, e.g. "Room" { roles: ["Place"], Capacity } and
+   "Corridor" { roles: ["Route"], Speed }, with its Scale in SCENE_MAPPINGS. The transformer
+   makes no node, flow, variable or generator of such a class, so a model of that language can
+   only be a floor plan
+   (case B); `rolesOf` reads it as before. When the floor plan's language differs from the
+   process's, a class with a role, or its Speed or Capacity attribute, that the metamodel lacks
+   is reported (check 2), instead of being read as empty. A junction needs no mapping. To use
+   one, the language needs an entry in MAPPINGS, and the process's Location attribute must be
+   allowed to refer to its place class.
+15. `ClassMapping.roles` (decided with Naomi, 8 Dec 2026) replaces the flags `place` / `route`
+   (step 1): a class lists the roles it plays, `roles: ["Place"]`, with the same names as the
+   vocabulary's SpatialRole and DATA_CONCEPT_OWNERS. `plays(classMapping, role)` asks it; the
+   transformer reads the roles only through it. Nothing reads differently.
 - Elements drawn before an attribute was added to the metamodel have no instance of it: the
   attribute window does not show it; the transformer reads it as empty.
 

@@ -328,9 +328,9 @@ describe("transformModel: space", () => {
   } as unknown as SceneType;
   const SPATIAL: LanguageMapping = {
     Start: { concept: "Start" },
-    Task: { concept: "Activity", data: { Location: "Loc", Capacity: "Cap" }, place: true }, // a task is a place; in case B it refers to one
+    Task: { concept: "Activity", data: { Location: "Loc", Capacity: "Cap" }, roles: ["Place"] }, // a task is a place; in case B it refers to one
     End: { concept: "End" },
-    Flow: { concept: "SequenceFlow", data: { Speed: "Speed" }, route: true }, // a flow is a way
+    Flow: { concept: "SequenceFlow", data: { Speed: "Speed" }, roles: ["Route"] }, // a flow is a way
   };
   const MODEL_DATA = { Scale: "Scale", FloorPlan: "Plan" }; // where the model-wide data is
 
@@ -444,6 +444,62 @@ describe("transformModel: space", () => {
     const process = model("process", [at("start", "Start", [0, 0, 0]), at("end", "End", [1, 0, 0])], [way("f1", ["start", "end"], "1")], "");
     const plain = { ...SPATIAL, Task: { concept: "Activity" as const }, Flow: { concept: "SequenceFlow" as const } }; // no place, no route, no Location, no Speed
     expect(transformModel(spatialType, process, plain, { sceneMapping: {}, floorPlan: null }).space).toBeUndefined(); // the graph is as it was before space
+  });
+
+  // A floor-plan language of its own: rooms are Places with a Capacity, corridors are Routes
+  // with a Speed, junctions are drawn but not mapped; no class has a process concept.
+  const planType = {
+    name: "Floor plan language",
+    classes: [
+      { uuid: "p-room", name: "Room", attributes: [nameAttribute, plainAttribute("p-cap", "Capacity")] },
+      { uuid: "p-junction", name: "Junction", attributes: [nameAttribute] },
+    ],
+    relationclasses: [{ uuid: "p-corridor", name: "Corridor", attributes: [nameAttribute, plainAttribute("p-speed", "Speed (m/s)")] }],
+    attributes: [plainAttribute("p-scale", "Massstab")],
+  } as unknown as SceneType;
+  const PLAN: LanguageMapping = { Room: { roles: ["Place"], data: { Capacity: "Capacity" } }, Corridor: { roles: ["Route"], data: { Speed: "Speed (m/s)" } } }; // roles only, no concepts
+  const box = (id: string, className: string, [x, y, z]: number[], capacity?: string) => ({ uuid: id, uuid_class: `p-${className}`, coordinates_2d: { x, y, z }, attribute_instance: [name(id, id), ...(capacity !== undefined ? [plain(id, "p-cap", capacity)] : [])] });
+  const corridor = (id: string, via: string[], speed: string) => ({
+    uuid: id, uuid_class: "p-corridor", uuid_relationclass: "p-corridor", attribute_instance: [name(id, id), plain(id, "p-speed", speed)],
+    role_instance_from: { uuid_has_reference_class_instance: via[0] }, role_instance_to: { uuid_has_reference_class_instance: via[via.length - 1] }, line_points: via.map((UUID) => ({ UUID })),
+  });
+  const hall = {
+    uuid: "hall", // rooms 30 and 50 units from a junction
+    class_instances: [box("office", "room", [0, 0, 0], "1"), box("store", "room", [30, 40, 0], ""), box("cross", "junction", [0, 40, 0])],
+    relationclasses_instances: [corridor("c1", ["office", "cross"], "1,5"), corridor("c2", ["cross", "store"], "3")],
+    attribute_instances: [plain("hall", "p-scale", "2")],
+  } as unknown as SceneInstance;
+
+  it("case B: reads a floor plan drawn in a language of its own, whose classes only play roles", () => {
+    const process = model("process", [at("start", "Start", [0, 0, 0]), at("a", "Task", [5, 0, 0], "office"), at("b", "Task", [9, 0, 0], "store"), at("end", "End", [12, 0, 0])], [way("f1", ["start", "a"], ""), way("f2", ["a", "b"], ""), way("f3", ["b", "end"], "")], "", "hall");
+    const graph = transformModel(spatialType, process, SPATIAL, { sceneMapping: MODEL_DATA, floorPlan: { sceneType: planType, sceneInstance: hall, mapping: PLAN, sceneMapping: { Scale: "Massstab" } } });
+    expect(graph.issues).toEqual([]);
+    const space = graph.space!;
+    expect(space.scale).toBe(2); // the floor plan language's own Scale attribute
+    expect(space.places).toEqual({
+      office: { id: "office", label: "office", position: { x: 0, y: 0, z: 0 }, capacity: 1 },
+      store: { id: "store", label: "store", position: { x: 30, y: 40, z: 0 }, capacity: Infinity }, // empty: no limit
+    }); // the junction is no place, but a stop on the way
+    expect(space.routes).toEqual({
+      c1: { id: "c1", label: "c1", from: "office", to: "cross", length: 40, speed: 1.5 },
+      c2: { id: "c2", label: "c2", from: "cross", to: "store", length: 30, speed: 3 },
+    });
+    expect(space.placeOf).toEqual({ a: "office", b: "store" });
+  });
+
+  it("makes no process of a floor-plan language: its classes have no concepts", () => {
+    const graph = transformModel(planType, hall, PLAN); // as if someone analysed the floor plan itself
+    expect([Object.keys(graph.nodes), Object.keys(graph.flows), graph.issues]).toEqual([[], [], []]); // the validator then says there is no Start (check 4)
+  });
+
+  it("reports a mistake in the mapping of the floor plan's language instead of reading the value as empty", () => {
+    const process = model("process", [at("start", "Start", [0, 0, 0]), at("a", "Task", [5, 0, 0], "office"), at("end", "End", [12, 0, 0])], [way("f1", ["start", "a"], ""), way("f2", ["a", "end"], "")], "", "hall");
+    const wrong: LanguageMapping = { Room: { roles: ["Place"], data: { Capacity: "Kapazität" } }, Corridor: { roles: ["Route"], data: { Speed: "Speed (m/s)" } }, Door: { roles: ["Route"] } }; // a typo, and a class the metamodel lacks
+    const graph = transformModel(spatialType, process, SPATIAL, { sceneMapping: MODEL_DATA, floorPlan: { sceneType: planType, sceneInstance: hall, mapping: wrong, sceneMapping: {} } });
+    expect(graph.issues.map((issue) => issue.message)).toEqual([
+      'The simulation mapping names the attribute "Kapazität" of "Room" as its Capacity, but the class of the floor plan\'s metamodel "Floor plan language" has no such attribute.',
+      'The simulation mapping names the class "Door", which the metamodel "Floor plan language" of the floor plan does not have.',
+    ]);
   });
 
   it("adds space for a language without places of its own that refers to a floor plan in another language", () => {
